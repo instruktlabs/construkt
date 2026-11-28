@@ -2,7 +2,7 @@
 
 import { readdir, readFile, stat, statfs } from "node:fs/promises";
 import os from "node:os";
-import { type MountEntry, NETWORK_FS } from "./drives.ts";
+import { type MountEntry, NETWORK_FS, unescapeMount } from "./drives.ts";
 import type { Disk } from "./model.ts";
 import { ok, type Runner, run } from "./proc.ts";
 
@@ -98,12 +98,6 @@ export function uptimeS(): number | undefined {
   return seconds >= 0 ? Math.floor(seconds) : undefined;
 }
 
-function unescapeMount(path: string): string {
-  return path.replace(/\\(\d{3})/g, (_all, octal: string) =>
-    String.fromCharCode(Number.parseInt(octal, 8)),
-  );
-}
-
 /** Real mounts from the text of /proc/mounts, one per device, network shares included. */
 export function mountTableFromProc(text: string): MountEntry[] {
   const entries: MountEntry[] = [];
@@ -169,6 +163,9 @@ function label(mount: string): string {
  * disk is an APFS container shared by several volumes, and "/" is the small sealed
  * system volume: its used blocks are about 10 GB, while the free blocks are the
  * whole container's. Only size minus free says how full that disk is.
+ *
+ * GNU df rounds up, so a disk it calls 87% full is 87% here too, not 86%.
+ * Windows has no df to agree with, so it rounds to the nearest point.
  */
 export function usedPct(
   stats: { blocks: number; bfree: number; bavail: number },
@@ -179,7 +176,12 @@ export function usedPct(
   }
   const used = stats.blocks - stats.bfree;
   const reachable = used + stats.bavail;
-  return reachable > 0 ? Math.round((100 * used) / reachable) : 0;
+  if (!(reachable > 0)) return 0;
+  if (platform === "win32") return Math.round((100 * used) / reachable);
+  // Whole numbers, as df does it, so no float error can tip the figure a point.
+  const scaled = 100 * used;
+  const rest = scaled % reachable;
+  return (scaled - rest) / reachable + (rest > 0 ? 1 : 0);
 }
 
 async function usage(mount: string): Promise<Disk | undefined> {

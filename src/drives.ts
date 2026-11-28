@@ -82,9 +82,46 @@ export function blockDevice(device: string): string | undefined {
   return /^((?:sd|vd|hd|xvd)[a-z]+)\d*$/.exec(name)?.[1];
 }
 
+/** /proc/mounts writes a space in a mount point as \040, and so on. */
+export function unescapeMount(path: string): string {
+  return path.replace(/\\(\d{3})/g, (_all, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+/**
+ * Mount point to its device number ("259:1"), from /proc/self/mountinfo. Where
+ * two mounts share a point the later one is the one in use, so it wins.
+ */
+export function deviceNumbers(mountinfo: string): Record<string, string> {
+  const numbers: Record<string, string> = {};
+  for (const line of mountinfo.split("\n")) {
+    const fields = line.split(" ");
+    const number = fields[2];
+    const mount = fields[4];
+    if (number && mount && /^\d+:\d+$/.test(number)) numbers[unescapeMount(mount)] = number;
+  }
+  return numbers;
+}
+
 export interface SysReader {
   read(path: string): Promise<string | undefined>;
   real(path: string): Promise<string | undefined>;
+}
+
+/**
+ * The whole disk behind a device number: a partition's parent, or the device
+ * itself. Needed where the mount table names no disk, as with the /dev/root of
+ * GitHub's Ubuntu runners and other cloud VMs. Device mapper, RAID and loop
+ * devices stack on other disks, so they get no name, as in blockDevice.
+ */
+async function diskOfNumber(number: string, sys: SysReader): Promise<string | undefined> {
+  const path = await sys.real(`/sys/dev/block/${number}`);
+  if (!path) return undefined; // 0:N is a filesystem's own number (btrfs, overlay), not a disk
+  const parts = path.split("/").filter(Boolean);
+  const partition = (await sys.read(`${path}/partition`)) !== undefined;
+  const name = partition ? parts.at(-2) : parts.at(-1);
+  return name && /^(nvme\d+n\d+|mmcblk\d+|(sd|vd|hd|xvd)[a-z]+)$/.test(name) ? name : undefined;
 }
 
 const sysfs: SysReader = {
@@ -98,12 +135,18 @@ const sysfs: SysReader = {
 
 export async function linuxKinds(entries: MountEntry[], sys: SysReader = sysfs): Promise<Kinds> {
   const kinds: Kinds = {};
+  let numbers: Record<string, string> | undefined;
   for (const entry of entries) {
     if (NETWORK_FS.has(entry.fstype.toLowerCase())) {
       kinds[entry.mount] = "network";
       continue;
     }
-    const base = blockDevice(entry.device);
+    let base = blockDevice(entry.device);
+    if (!base) {
+      numbers ??= deviceNumbers((await sys.read("/proc/self/mountinfo")) ?? "");
+      const number = numbers[entry.mount];
+      base = number ? await diskOfNumber(number, sys) : undefined;
+    }
     if (!base) continue;
     const rotational = await sys.read(`/sys/block/${base}/queue/rotational`);
     const media = rotational === "0" ? "SSD" : rotational === "1" ? "HDD" : "";

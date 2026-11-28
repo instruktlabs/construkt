@@ -11,8 +11,8 @@ yet, not that it fails.
 |---|---|---|---|
 | Tested on | This desktop (Ryzen 7 3700X), and CI | A CachyOS laptop (kernel 7.3, Bun 1.4.5, Node 22.23), and CI (Ubuntu 24.04) | CI only: GitHub's `macos-latest` runner, a virtual machine |
 | Full test suite | Passes | Passes on the laptop and in CI | Passes in CI |
-| Disk kinds | PowerShell storage query, in the background, kept in `specs.json` | `/sys/block`: rotational flag, NVMe, USB, SD | `diskutil info -plist`, one per disk, in the background, kept in `specs.json` |
-| Disk percentage | As Explorer shows it | As `df` shows it; a test compares the two | Size minus free, because `/` is a small sealed volume on APFS; a test compares with `df` |
+| Disk kinds | PowerShell storage query, in the background, kept in `specs.json` | `/sys/block`: rotational flag, NVMe, USB, SD. A mount on `/dev/root` (GitHub's and Azure's VMs) is traced to its disk by device number | `diskutil info -plist`, one per disk, in the background, kept in `specs.json` |
+| Disk percentage | Used over size, to the nearest point | As `df` shows it, rounded up as GNU `df` does; a test compares the two | Size minus free, because `/` is a small sealed volume on APFS; a test compares with `df`. A remote Mac is worked out the same way |
 | Memory in use | Total minus what Windows reports free | Total minus `MemAvailable` | Total minus free, speculative and inactive pages from `vm_stat`; a test checks this is never less than the kernel's own free count |
 | Config | `%LOCALAPPDATA%\construkt\config.toml` | `$XDG_CONFIG_HOME/construkt/config.toml`, else `~/.config/...` | `~/Library/Application Support/construkt/config.toml` |
 | First call on a new machine | About 2.8 s (the physical core count needs PowerShell once) | About 0.3 s | Not measured on real hardware |
@@ -57,27 +57,34 @@ used. The line appears only when a limit is below what the machine has.
 
 A container is named as one from `/.dockerenv`, `/run/.containerenv` or a
 Kubernetes variable; a virtual machine from the CPU's hypervisor flag and the
-firmware's vendor name (macOS: `kern.hv_vmm_present`). Docker itself could not be
-run on the laptop (this account may not use its socket), so a real Docker
-container has not been observed.
+firmware's vendor name (macOS: `kern.hv_vmm_present`). On the laptop the root
+Docker socket is kept for root on purpose; rootless Docker (`docker --context
+rootless`) works there, but a real container has not been run with construkt yet.
 
 ## Cloud agents
 
-From each provider's documentation, read on 2026-11-28. None of these has been
-run with construkt yet.
+From each provider's documentation, read on 2026-11-28. Copilot has been run with
+construkt (below); the others have not.
 
 | | Machine | How a stdio server is registered | Marker construkt reads |
 |---|---|---|---|
 | Claude Code cloud sessions | A VM per session, Ubuntu 24.04 x86_64, about 4 vCPU / 16 GB / 30 GB | The repository's `.mcp.json`; SessionStart hooks in the repository's `.claude/settings.json` run too | `CLAUDE_CODE_REMOTE=true` |
 | Codex cloud tasks | A VM, 2 vCPU / 8 GB or 4 / 16 by plan | Not documented for cloud tasks | None documented, so it is not named |
 | Cursor cloud agents | An Ubuntu VM | The Cursor dashboard, not a repository file | `CURSOR_AGENT_SOCKET` |
-| GitHub Copilot cloud agent | A sandbox, or an Actions runner (2 vCPU / 8 GB for private repositories) | Repository settings, Copilot, MCP servers: `type: local` with a `tools` list | `COPILOT_AGENT_PROMPT` |
+| GitHub Copilot cloud agent | An Actions runner: measured as an Azure Hyper-V VM, 2 threads, 7.7 GB, 72 GB disk | Repository settings, Copilot, MCP servers: `type: local` with a `tools` list | `COPILOT_AGENT_SESSION_ID` or `GITHUB_COPILOT_API_TOKEN` (both seen); `COPILOT_AGENT_PROMPT` (documented, not seen) |
 | Antigravity remote agents, Cline cloud agents | Not documented | Local MCP servers are not carried over / not loaded | None |
+
+How each can be started from a terminal, as of 2026-11-28: `claude --cloud
+"<task>"` (Claude Code; the repository needs the Claude GitHub app),
+`gh agent-task create -F task.md -R owner/repo` (Copilot; it ends in a pull
+request), `codex cloud exec --env <id>` (after `codex login` and a cloud
+environment set up on the web), and `agy --remote-agent` (needs AI Pro or
+Ultra). Cursor's cloud agents and Cline's start from their apps or the web only.
 
 What changes there, and what construkt does about it:
 
 - **Nothing written outside the repository lasts.** `HOME` is fresh (`/root` for
-  Claude Code and Copilot), so a config written there is lost. Where a marker says
+  Claude Code, `/home/runner` for Copilot), so a config written there is lost. Where a marker says
   so, construkt prints `runs in: ... made for this session only`, and in place of
   the usual offer to set up it says that a config has to be committed and pointed
   at with `CONSTRUKT_CONFIG`, for example in the server's `env` in `.mcp.json`.
@@ -108,6 +115,45 @@ env: cloud-vm (this machine)
 note: time: this is the Claude Code cloud session's own zone, not necessarily the user's; time.timezone sets theirs
 setup: not configured - this machine is discarded after the session, so a config written here is lost. ...
 ```
+
+### A real run: GitHub Copilot cloud agent
+
+Started from a terminal with `gh agent-task create` on 2026-11-28. It took about
+three minutes and put its report in a pull request. The machine was an Actions
+runner: Ubuntu 24.04.5, kernel 7.0 (azure), Node 22.23.5, and no Bun until it ran
+`npm install --global bun@1.4.2`. The suite passed there (284 pass, 3 skip).
+construkt said:
+
+```
+env: runnervmeozm8 (this machine)
+  runs in: GitHub Copilot cloud agent, virtual machine (Hyper-V) - made for this session only; files outside the repository do not last
+  os: Ubuntu 24.04, x86_64
+  cpu: AMD EPYC 9V74, 1 core / 2 threads - load 3%
+  ram: 7.7 GB - 2.1 GB used (27%)
+  disks:
+    / - 72 GB, 10 GB free (86% used)
+```
+
+Against the machine's own tools:
+
+- **Place, CPUs and memory agreed** with `systemd-detect-virt` (microsoft),
+  `nproc` (2) and `free -m` (2121 MiB used of 7932).
+- **No limits line, and rightly.** The agent runs in a firewall cgroup
+  (`/user.slice/.../ebpf-cgroup-firewall`) with no CPU or memory controller, so
+  the VM is the only limit.
+- **The disk showed no kind.** `/` is mounted from `/dev/root`, a name the kernel
+  gives the boot disk that `/sys/block` does not list. It is now traced through its
+  device number (`/proc/self/mountinfo`, then `/sys/dev/block`) to `nvme0n1`, so
+  it reads "NVMe SSD", as `lsblk` has it.
+- **86% where `df` said 87%.** GNU `df` rounds up (86.08% prints as 87%); construkt
+  rounded to the nearest. It now rounds up on Linux and on remote Linux hosts.
+- **The marker documented for Copilot was not set.** `COPILOT_AGENT_PROMPT` was
+  absent; `GITHUB_COPILOT_API_TOKEN` named the place. `COPILOT_AGENT_SESSION_ID`
+  is read as well now, in case the token is filtered out.
+- **Outbound traffic goes through Copilot's firewall** (an allow list, in
+  `COPILOT_AGENT_FIREWALL_*` variables). npm was reachable. construkt does not
+  report the firewall.
+- **Swap (3 GB) is not reported**; construkt does not report swap anywhere.
 
 ## Installers on Linux
 

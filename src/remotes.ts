@@ -12,6 +12,7 @@
 import { type Config, OS_KINDS, type RemoteHost, SSH_HOST_RE } from "./config.ts";
 import { parseNvidiaCsv } from "./gpu.ts";
 import type { RemoteRow } from "./history.ts";
+import { usedPct } from "./load.ts";
 import { type Disk, type Gpu, newRemote, type Remote } from "./model.ts";
 import probePs1 from "./probes/probe.ps1" with { type: "text" };
 import probeSh from "./probes/probe.sh" with { type: "text" };
@@ -74,17 +75,21 @@ export interface ProbeFacts {
   disks: Disk[];
 }
 
-/** `mount|total|used|available` in KiB, as both probe scripts print it. */
-export function parseDiskLine(value: string): Disk | undefined {
+/**
+ * `mount|total|used|available` in KiB, as both probe scripts print it. The
+ * kernel line comes first, so the figure is worked out as on that platform: on a
+ * Mac, "/" is the sealed system volume and its "used" leaves out the user's data.
+ */
+export function parseDiskLine(value: string, kernel?: string): Disk | undefined {
   const cells = value.split("|");
   const [total, used, available] = cells.slice(-3).map(Number);
   const mount = cells.slice(0, -3).join("|").trim();
   if (!mount || !(total! > 0) || !(used! >= 0) || !(available! >= 0)) return undefined;
-  const reachable = used! + available!;
+  const platform = kernel === "Darwin" ? "darwin" : kernel === "Windows" ? "win32" : "linux";
   return {
     mount,
     total_gb: total! / KIB_PER_GIB,
-    used_pct: reachable > 0 ? Math.round((100 * used!) / reachable) : 0,
+    used_pct: usedPct({ blocks: total!, bfree: total! - used!, bavail: available! }, platform),
     free_gb: available! / KIB_PER_GIB,
   };
 }
@@ -102,7 +107,7 @@ export function parseProbe(text: string): ProbeFacts | undefined {
     const value = line.slice(at + 1);
     if (key === "gpu") gpuLines.push(value);
     else if (key === "disk") {
-      const disk = parseDiskLine(value);
+      const disk = parseDiskLine(value, values.kernel);
       if (disk) disks.push(disk);
     } else if (value.trim()) values[key] = value.trim();
   }

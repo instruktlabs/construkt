@@ -17,6 +17,7 @@ import {
 } from "../src/discover.ts";
 import {
   blockDevice,
+  deviceNumbers,
   driveSetKey,
   linuxKinds,
   parseMacMounts,
@@ -101,6 +102,55 @@ describe("what kind of disk a mount is", () => {
       "/mnt/card": "SD card",
       "/mnt/nas": "network",
     });
+  });
+
+  test("Linux: a /dev/root is found by its device number, as on GitHub's and Azure's VMs", async () => {
+    const nvme = "/sys/devices/pci0000:00/0000:00:01.0/nvme/nvme0/nvme0n1";
+    const files: Record<string, string> = {
+      "/proc/self/mountinfo": [
+        "22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw",
+        "23 22 8:0 / /scratch rw,relatime - ext4 /dev/root rw",
+        "24 22 0:31 / /home rw,relatime - btrfs /dev/root rw",
+        "25 22 254:0 / /mnt/my\\040crypt rw,relatime - ext4 /dev/root rw",
+      ].join("\n"),
+      [`${nvme}/nvme0n1p1/partition`]: "1",
+      "/sys/block/nvme0n1/queue/rotational": "0",
+      "/sys/block/sda/queue/rotational": "1",
+    };
+    const links: Record<string, string> = {
+      "/sys/dev/block/259:1": `${nvme}/nvme0n1p1`,
+      "/sys/dev/block/8:0":
+        "/sys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sda",
+      "/sys/dev/block/254:0": "/sys/devices/virtual/block/dm-0",
+    };
+    const sys = {
+      read: async (path: string) => files[path],
+      real: async (path: string) => links[path],
+    };
+    const kinds = await linuxKinds(
+      ["/", "/scratch", "/home", "/mnt/my crypt"].map((mount) => ({
+        mount,
+        device: "/dev/root",
+        fstype: "ext4",
+      })),
+      sys,
+    );
+    // A partition maps to its disk and a whole disk to itself. A filesystem's own
+    // number (btrfs) and a device-mapper disk name no single disk, so get no kind.
+    expect(kinds).toEqual({ "/": "NVMe SSD", "/scratch": "HDD" });
+  });
+
+  test("Linux: device numbers come from mountinfo, the last mount at a point winning", () => {
+    const numbers = deviceNumbers(
+      [
+        "22 1 259:2 / / rw - btrfs /dev/nvme0n1p2 rw",
+        "30 22 8:17 / /mnt/my\\040disk rw - ext4 /dev/sdb1 rw",
+        "31 22 8:1 / /data rw - ext4 /dev/sda1 rw",
+        "32 31 8:33 / /data rw - ext4 /dev/sdc1 rw",
+        "garbage",
+      ].join("\n"),
+    );
+    expect(numbers).toEqual({ "/": "259:2", "/mnt/my disk": "8:17", "/data": "8:33" });
   });
 
   test("Linux: network shares are in the mount table even though their device is not a path", () => {
@@ -189,12 +239,27 @@ describe("disks on a remote host", () => {
     expect(parseDiskLine("/|495911220|346591812|141337052")).toEqual({
       mount: "/",
       total_gb: 495911220 / 1024 ** 2,
-      used_pct: 71,
+      used_pct: 72, // 71.03%, which df rounds up
       free_gb: 141337052 / 1024 ** 2,
     });
     expect(parseDiskLine("C:|975000000|585000000|390000000")!.mount).toBe("C:");
     expect(parseDiskLine("/|0|0|0")).toBeUndefined();
     expect(parseDiskLine("garbage")).toBeUndefined();
+  });
+
+  test("each host's figure is worked out the way its own platform means it", () => {
+    // A Mac's "/" is the sealed system volume: 10 GiB used of a 465 GiB container
+    // that has 281 GiB free. The disk is 40% full, not 4%.
+    const mac = "/|488245288|10485760|294649856";
+    expect(parseDiskLine(mac, "Darwin")!.used_pct).toBe(40);
+    expect(parseDiskLine(mac)!.used_pct).toBe(4);
+    const facts = parseProbe(
+      `construkt_probe=1\nkernel=Darwin\ndisk=${mac}\nconstrukt_probe_end=1\n`,
+    )!;
+    expect(facts.disks[0]!.used_pct).toBe(40);
+    // The Copilot runner's "/", which GNU df calls 87% (86.08%, rounded up).
+    expect(parseDiskLine("/|75085112|64615148|10453580", "Linux")!.used_pct).toBe(87);
+    expect(parseDiskLine("C:|1000|861|139", "Windows")!.used_pct).toBe(86);
   });
 
   test("they ride along in the one ssh call, with the machine's own name", () => {
@@ -206,7 +271,7 @@ describe("disks on a remote host", () => {
     const remote = remoteFromFacts(newRemote("hub", "direct"), facts, 0.25);
     expect(remote.hostname).toBe("cachy");
     expect(renderText(snap({ remotes: [remote] }))).toBe(
-      "reachable:\n  hub - up (ssh direct, 250 ms) - CachyOS Linux - disk / 473 GB, 71% used | /data 0 GB, 90% used",
+      "reachable:\n  hub - up (ssh direct, 250 ms) - CachyOS Linux - disk / 473 GB, 72% used | /data 0 GB, 90% used",
     );
   });
 
@@ -241,7 +306,7 @@ describe("disks on a remote host", () => {
         "    cpu: AMD Ryzen 7 3750H, 8 threads - load 2%",
         "    ram: 15 GB",
         "    disks:",
-        "      / - 473 GB, 135 GB free (71% used)",
+        "      / - 473 GB, 135 GB free (72% used)",
         "  rack1 - unreachable (ssh rack1, timeout 2s)",
       ].join("\n"),
     );

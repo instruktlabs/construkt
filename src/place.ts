@@ -40,7 +40,12 @@ export function hostOf(environ: Environ = process.env): Pick<Place, "host" | "ep
   if (environ.CLAUDE_CODE_REMOTE === "true") {
     return { host: "Claude Code cloud session", ephemeral: true };
   }
-  if (set("COPILOT_AGENT_PROMPT") || set("GITHUB_COPILOT_API_TOKEN")) {
+  // A run on 2026-11-28 had the session id and the token, and no COPILOT_AGENT_PROMPT.
+  if (
+    set("COPILOT_AGENT_SESSION_ID") ||
+    set("COPILOT_AGENT_PROMPT") ||
+    set("GITHUB_COPILOT_API_TOKEN")
+  ) {
     return { host: "GitHub Copilot cloud agent", ephemeral: true };
   }
   if (set("CURSOR_AGENT_SOCKET")) return { host: "Cursor cloud agent", ephemeral: true };

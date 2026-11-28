@@ -20,6 +20,10 @@ describe("who runs this machine", () => {
     expect(hostOf({ COPILOT_AGENT_PROMPT: "fix the build" }).host).toBe(
       "GitHub Copilot cloud agent",
     );
+    // What a real Copilot run had set: the session id and the token, no prompt.
+    expect(hostOf({ COPILOT_AGENT_SESSION_ID: "6f4f45e8" }).host).toBe(
+      "GitHub Copilot cloud agent",
+    );
     expect(hostOf({ CURSOR_AGENT_SOCKET: "/run/cursor/api.sock" }).host).toBe("Cursor cloud agent");
     expect(hostOf({ CODESPACES: "true" })).toEqual({ host: "GitHub Codespace" });
     expect(hostOf({ GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" })).toEqual({
@@ -214,10 +218,21 @@ describe("macOS disks", () => {
     const gib = 1024 ** 3 / 4096;
     const apfsRoot = { blocks: 460 * gib, bfree: 450 * gib, bavail: 281 * gib };
     expect(usedPct(apfsRoot, "darwin")).toBe(39);
-    expect(usedPct(apfsRoot, "linux")).toBe(3);
+    expect(usedPct(apfsRoot, "linux")).toBe(4);
     // ext4 with 5% kept for root: df counts that space as neither used nor free.
     const ext4 = { blocks: 100 * gib, bfree: 40 * gib, bavail: 35 * gib };
-    expect(usedPct(ext4, "linux")).toBe(63);
+    expect(usedPct(ext4, "linux")).toBe(64);
+  });
+
+  test("Linux rounds up, as GNU df does; Windows rounds to the nearest point", () => {
+    // The Copilot cloud runner's "/" in 1K blocks: 86.08% used, which df prints as 87%.
+    const runner = { blocks: 75085112, bfree: 75085112 - 64615148, bavail: 10453580 };
+    expect(usedPct(runner, "linux")).toBe(87);
+    expect(usedPct(runner, "win32")).toBe(86);
+    // A whole number stays put, and an empty disk is 0%.
+    expect(usedPct({ blocks: 200, bfree: 100, bavail: 100 }, "linux")).toBe(50);
+    expect(usedPct({ blocks: 200, bfree: 200, bavail: 200 }, "linux")).toBe(0);
+    expect(usedPct({ blocks: 200, bfree: 199, bavail: 199 }, "linux")).toBe(1);
   });
 });
 
