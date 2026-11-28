@@ -82,6 +82,12 @@ def _gpu_line(gpu: Gpu) -> str:
     return f"{head} - {', '.join(live)}" if live else head
 
 
+def _gpu_brief(gpu: Gpu) -> str:
+    """Same facts as _gpu_line, bracketed so they fit inside a one-line host summary."""
+    head, sep, live = _gpu_line(gpu).partition(" - ")
+    return f"{head} ({live})" if sep else head
+
+
 # ------------------------------------------------------------------ sections
 
 
@@ -138,7 +144,7 @@ def _remote(remote: Remote, zone: str) -> list[str]:
         facts = [part for part in (remote.os, remote.cpu) if part]
         if remote.ram_total_gb is not None:
             facts.append(fmt_size(remote.ram_total_gb))
-        facts.extend(_gpu_line(gpu) for gpu in remote.gpus)
+        facts.extend(_gpu_brief(gpu) for gpu in remote.gpus)
         if facts:
             line += f" - {', '.join(facts)}"
         if remote.load_pct is not None:
@@ -150,6 +156,11 @@ def _remote(remote: Remote, zone: str) -> list[str]:
     if remote.age_s is not None:
         line += f" - checked {fmt_duration(remote.age_s)} ago"
     return [line, *_notes(remote.notes, indent="    ")]
+
+
+def remote_line(remote: Remote, zone: str = "auto") -> str:
+    """The one-line summary of a host, as probe_host shows it."""
+    return _remote(remote, zone)[0].strip()
 
 
 def _remotes(remotes: list[Remote], zone: str) -> list[str]:

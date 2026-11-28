@@ -7,9 +7,12 @@ from datetime import UTC, datetime
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
+from fastmcp.exceptions import ToolError
 from mcp.types import Implementation
 
 from construkt.model import Env, History
+from construkt.proc import RunResult
+from construkt.remotes import SshProber
 from construkt.server import INSTRUCTIONS, ORIENT_DESCRIPTION, build_server
 
 ERAS = ["legacy", "auto"]
@@ -17,7 +20,7 @@ ERAS = ["legacy", "auto"]
 
 class FakeSystem:
     def env(self, cfg):
-        return Env(name="fakehost", os="TestOS 1", cpu="Test CPU", threads=4)
+        return Env(name=cfg.env_name or "fakehost", os="TestOS 1", cpu="Test CPU", threads=4)
 
 
 class RecordingStore:
@@ -84,6 +87,91 @@ async def test_orient_logs_the_calling_client(mode):
     async with connect(mode, store=store) as client:
         await client.call_tool("orient", {"sections": ["time"]})
     assert store.calls == [(["time"], "text", "test-harness")]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_all_four_tools_are_text_only_and_only_config_set_writes(mode):
+    async with connect(mode) as client:
+        tools = await client.list_tools()
+    assert [tool.name for tool in tools] == ["orient", "config_get", "config_set", "probe_host"]
+    assert all(tool.output_schema is None for tool in tools)
+    read_only = {tool.name: tool.annotations.read_only_hint for tool in tools}
+    assert read_only == {
+        "orient": True,
+        "config_get": True,
+        "config_set": False,
+        "probe_host": True,
+    }
+    assert all(len(tool.description) < 4096 for tool in tools)
+
+
+MAC_PROBE = (
+    "construkt_probe=1\nkernel=Darwin\nos=macOS 15.1\ncpu=Apple M4 Pro\nthreads=14\n"
+    "mem_total_kb=50331648\nload1=0.70\nconstrukt_probe_end=1\n"
+)
+
+
+def fake_ssh(argv, *, input=None, timeout=5.0):
+    host = argv[argv.index("--") + 1]
+    if host == "mini":
+        return RunResult(code=0, out=MAC_PROBE, elapsed_s=0.038)
+    return RunResult(code=255, err="ssh: connect to host rack1 port 22: Connection timed out")
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_setup_flow_through_the_tools_alone(mode, tmp_path):
+    """The whole product works for a harness that supports nothing but MCP tools."""
+    prober = SshProber(runner=fake_ssh)
+    async with connect(mode, prober=prober) as client:
+
+        async def call(name, args=None):
+            result = await client.call_tool(name, args or {})
+            assert result.structured_content is None
+            return result.content[0].text
+
+        assert "setup: not configured yet" in await call("orient")
+        assert "no config file yet" in await call("config_get")
+
+        probed = await call("probe_host", {"host": "mini"})
+        assert probed.splitlines()[0].startswith("mini - up (ssh mini, 38 ms) - macOS 15.1")
+        assert "unreachable" in await call("probe_host", {"host": "rack1"})
+
+        written = await call(
+            "config_set",
+            {
+                "changes": {
+                    "env.name": "forge",
+                    "user.name": "Matthew",
+                    "user.notes": "Prefers uv.",
+                    "remotes.host.mini": {"host": "mini", "os": "posix"},
+                    "remotes.host.rack1": {"host": "rack1"},
+                }
+            },
+        )
+        assert written.startswith("config updated:") and "remotes.host.mini: added" in written
+
+        text = await call("orient")
+        assert "env: forge (this machine)" in text
+        assert "  mini - up (ssh mini, 38 ms) - macOS 15.1, Apple M4 Pro, 48 GB - load 5%" in text
+        assert "  rack1 - unreachable (ssh rack1, timeout 2s)" in text
+        assert "user: Matthew\n  notes: Prefers uv." in text
+        assert "history: 1 call in the last 24h" in text
+        assert "setup:" not in text
+        assert 'name = "forge"' in await call("config_get")
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_config_set_errors_are_tool_errors_with_a_usable_message(mode, tmp_path):
+    async with connect(mode) as client:
+        with pytest.raises(ToolError, match="unknown key"):
+            await client.call_tool("config_set", {"changes": {"env.colour": "red"}})
+        await client.call_tool("config_set", {"changes": {"env.name": "forge"}})
+        path = tmp_path / "config.toml"
+        path.write_text(path.read_text() + "\n[server]\nlock = true\n")
+        with pytest.raises(ToolError, match="locked"):
+            await client.call_tool("config_set", {"changes": {"env.name": "anvil"}})
+        assert "status: locked" in (await client.call_tool("config_get", {})).content[0].text
+    assert 'name = "forge"' in path.read_text()
 
 
 def test_instructions_stand_alone_within_the_tightest_reported_limit():

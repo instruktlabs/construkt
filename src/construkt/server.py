@@ -14,10 +14,13 @@ from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.dependencies import CurrentContext
+from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import __version__
+from . import __version__, config
+from .history import Store
+from .remotes import SshProber, probe_report
 from .snapshot import orient as core_orient
 from .system import LocalSystem
 
@@ -34,6 +37,24 @@ ORIENT_DESCRIPTION = (
     "its current load, other machines you can reach, who you are working for, and the "
     "current local time with timezone. Call once at the start of a session, before heavy "
     "compute or anything date-sensitive, and again after a long gap."
+)
+
+CONFIG_GET_DESCRIPTION = (
+    "Show the construkt config: the file path, whether it is locked, the keys config_set "
+    "accepts, and the current file. Use before changing the machine name, user notes or "
+    "remote hosts."
+)
+
+CONFIG_SET_DESCRIPTION = (
+    "Change the construkt config. Takes dotted keys and values, validates all of them, and "
+    "writes the file only if every change is valid. Later agents read the notes fields, so "
+    "write only what the user asked for."
+)
+
+PROBE_HOST_DESCRIPTION = (
+    "Test whether another machine is reachable over ssh before adding it as a remote. "
+    "Reports its OS, CPU, memory and load, and the exact config_set change that adds it. "
+    "Uses the user's existing ssh keys; it never prompts and never changes anything."
 )
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
@@ -62,8 +83,11 @@ def client_name(ctx: Context) -> str | None:
 
 def build_server(*, system: Any = None, prober: Any = None, store: Any = None) -> FastMCP:
     system = system or LocalSystem()
+    store = store if store is not None else Store()
+    prober = prober if prober is not None else SshProber(store=store)
     mcp = FastMCP("construkt", instructions=INSTRUCTIONS, version=__version__)
 
+    # orient is registered first so it leads every tool list.
     @mcp.tool(
         name="orient",
         title="Orient",
@@ -95,6 +119,58 @@ def build_server(*, system: Any = None, prober: Any = None, store: Any = None) -
             prober=prober,
             store=store,
         )
+
+    @mcp.tool(
+        name="config_get",
+        title="Read construkt config",
+        description=CONFIG_GET_DESCRIPTION,
+        annotations=READ_ONLY,
+        output_schema=None,
+    )
+    async def config_get():
+        return await asyncio.to_thread(config.describe)
+
+    @mcp.tool(
+        name="config_set",
+        title="Change construkt config",
+        description=CONFIG_SET_DESCRIPTION,
+        annotations=ToolAnnotations(
+            readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ),
+        output_schema=None,
+    )
+    async def config_set(
+        changes: Annotated[
+            dict[str, Any],
+            Field(
+                description="Object of dotted config keys to new values, for example "
+                '{"env.name": "forge", "user.notes": "Prefers uv."}. A null value removes the '
+                'key. Add a remote with {"remotes.host.mini": {"host": "mini", "os": "posix"}}.'
+            ),
+        ],
+    ):
+        try:
+            report = await asyncio.to_thread(config.apply_changes, changes)
+        except config.ConfigError as exc:
+            raise ToolError(str(exc)) from exc
+        return "\n".join(["config updated:", *(f"  {line}" for line in report)])
+
+    @mcp.tool(
+        name="probe_host",
+        title="Probe a host",
+        description=PROBE_HOST_DESCRIPTION,
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+        output_schema=None,
+    )
+    async def probe_host(
+        host: Annotated[
+            str, Field(description="ssh alias, hostname, Tailscale name or user@host to test.")
+        ],
+        via: Annotated[
+            Literal["ssh"], Field(description='How to reach it. Only "ssh" is supported.')
+        ] = "ssh",
+    ):
+        return await asyncio.to_thread(probe_report, host, via, prober=prober)
 
     return mcp
 

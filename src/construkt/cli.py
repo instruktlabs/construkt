@@ -14,10 +14,60 @@ from . import __version__
 
 
 def _cmd_orient(args: argparse.Namespace) -> int:
+    from .history import Store
+    from .remotes import SshProber
     from .snapshot import orient
 
     sections = [s for s in (args.sections or "").split(",") if s.strip()] or None
-    print(orient(sections, args.format, client=args.client, record=not args.no_log))
+    store = Store()
+    print(
+        orient(
+            sections,
+            args.format,
+            client=args.client,
+            store=store,
+            prober=SshProber(store=store),
+            record=not args.no_log,
+        )
+    )
+    return 0
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    from .remotes import SshProber, probe_report
+
+    report = probe_report(args.host, prober=SshProber(), timeout_s=args.timeout)
+    print(report)
+    return 0 if " - up (" in report.splitlines()[0] else 1
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    import json
+
+    from . import config
+
+    if args.action == "path":
+        print(config.config_path())
+        return 0
+    if args.action == "show":
+        print(config.describe())
+        return 0
+    changes = {}
+    for pair in args.pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep:
+            print(f"expected key=value, got: {pair}", file=sys.stderr)
+            return 2
+        try:
+            changes[key.strip()] = json.loads(raw)
+        except json.JSONDecodeError:
+            changes[key.strip()] = raw
+    try:
+        report = config.apply_changes(changes)
+    except config.ConfigError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    print("\n".join(report))
     return 0
 
 
@@ -52,6 +102,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve = commands.add_parser("serve", help="run the MCP server over stdio")
     serve.set_defaults(run=_cmd_serve)
+
+    probe = commands.add_parser("probe", help="test whether a host is reachable over ssh")
+    probe.add_argument("host", help="ssh alias, hostname or user@host")
+    probe.add_argument("--timeout", type=float, default=5.0, help="connect timeout in seconds")
+    probe.set_defaults(run=_cmd_probe)
+
+    cfg = commands.add_parser("config", help="show or change the config file")
+    actions = cfg.add_subparsers(dest="action", metavar="<action>", required=True)
+    actions.add_parser("path", help="print the config file path")
+    actions.add_parser("show", help="print the config and the keys that can be set")
+    setter = actions.add_parser("set", help="set keys, e.g. env.name=forge history.show=3")
+    setter.add_argument("pairs", nargs="+", metavar="key=value", help="value is JSON or a string")
+    cfg.set_defaults(run=_cmd_config)
     return parser
 
 
