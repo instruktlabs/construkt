@@ -37,10 +37,20 @@ function fakeCli(known: string[] = []): { runner: Runner; calls: string[][] } {
     if (args[0] === "mcp" && args[1] === "get") {
       return result({ code: known.includes(args[2] ?? "") ? 0 : 1 });
     }
+    if (args.includes("--help")) return result({ out: OPENCODE_2_HELP });
     return result();
   };
-  return { runner, calls };
+  return { runner, calls: calls as string[][] };
 }
+
+/** What `opencode mcp add --help` prints, in part, by version. */
+const OPENCODE_2_HELP =
+  "USAGE\n  opencode mcp add [flags] <name> [<command...>]\nFLAGS\n  --global  Write to the global config";
+const OPENCODE_1_HELP =
+  "opencode mcp add [name]\n\nOptions:\n  --url  URL for a remote MCP server\n  --env  environment variable";
+
+/** fakeCli's calls without the --help probes, which only decide how to install. */
+const added = (calls: string[][]) => calls.filter((args) => !args.includes("--help"));
 
 let tmp: string;
 let home: string;
@@ -251,12 +261,46 @@ describe("harnesses", () => {
     const argvs: string[][] = [];
     const runner: Runner = async (argv) => {
       argvs.push([...argv]);
-      return result();
+      return result({ out: argv.includes("--help") ? OPENCODE_2_HELP : "" });
     };
     await install("opencode", { runner, which, home, cwd, skill: false });
     expect(argvs).toEqual([
+      ["/bin/opencode", "mcp", "add", "--help"],
       ["/bin/opencode", "mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],
     ]);
+  });
+
+  test("an OpenCode whose add command cannot take one gets the entry in its config file", async () => {
+    // OpenCode 1.18.30 has no --global and asks for the command interactively.
+    const calls: string[][] = [];
+    const runner: Runner = async (argv) => {
+      calls.push(argv.slice(1));
+      return result({ out: argv.includes("--help") ? OPENCODE_1_HELP : "" });
+    };
+    const report = await install("opencode", { runner, which, home, cwd, skill: false });
+    expect(calls).toEqual([["mcp", "add", "--help"]]);
+    const file = join(home, ".config", "opencode", "opencode.json");
+    expect(read(file).mcp.construkt).toEqual({
+      type: "local",
+      command: ["bunx", "construkt", "serve"],
+      enabled: true,
+    });
+    expect(report[0]).toContain(file);
+
+    // An existing .jsonc is kept, edited in place, and its other servers survive.
+    rmSync(file);
+    const jsonc = join(home, ".config", "opencode", "opencode.jsonc");
+    writeFileSync(jsonc, JSON.stringify({ mcp: { other: { type: "local", command: ["x"] } } }));
+    await install("opencode", { runner, which: withoutHarnessClis, home, cwd, skill: false });
+    expect(Object.keys(read(jsonc).mcp)).toEqual(["other", "construkt"]);
+    expect(existsSync(`${jsonc}.bak`)).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("codex gets the folder it is pointed at, which it will not create itself", async () => {
+    const cli = fakeCli();
+    await install("codex", { runner: cli.runner, which, home, cwd, skill: false });
+    expect(existsSync(join(home, ".codex"))).toBe(true);
   });
 
   test("claude code project scope writes mcp json and hook", async () => {
@@ -277,7 +321,7 @@ describe("harnesses", () => {
     await install("opencode", options);
     await install("opencode", { ...options, scope: "project", skill: false });
 
-    expect(cli.calls).toEqual([
+    expect(added(cli.calls)).toEqual([
       ["mcp", "get", "construkt"],
       ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
       ["mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],

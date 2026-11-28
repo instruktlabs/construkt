@@ -144,6 +144,27 @@ function label(mount: string): string {
   return process.platform === "win32" && /^[A-Za-z]:\\$/.test(mount) ? mount.slice(0, 2) : mount;
 }
 
+/**
+ * How full a filesystem is, as its own tools say it.
+ *
+ * Elsewhere this is df's figure: used over used plus what an ordinary user may
+ * still write, so blocks kept for root do not count as free. On macOS the startup
+ * disk is an APFS container shared by several volumes, and "/" is the small sealed
+ * system volume: its used blocks are about 10 GB, while the free blocks are the
+ * whole container's. Only size minus free says how full that disk is.
+ */
+export function usedPct(
+  stats: { blocks: number; bfree: number; bavail: number },
+  platform: string,
+): number {
+  if (platform === "darwin") {
+    return Math.round((100 * Math.max(0, stats.blocks - stats.bavail)) / stats.blocks);
+  }
+  const used = stats.blocks - stats.bfree;
+  const reachable = used + stats.bavail;
+  return reachable > 0 ? Math.round((100 * used) / reachable) : 0;
+}
+
 async function usage(mount: string): Promise<Disk | undefined> {
   // An empty card reader or a dead network drive can hang; do not wait on it.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,12 +174,10 @@ async function usage(mount: string): Promise<Disk | undefined> {
   try {
     const stats = await Promise.race([statfs(mount), timeout]);
     if (!stats || !(stats.blocks > 0)) return undefined;
-    const used = stats.blocks - stats.bfree;
-    const reachable = used + stats.bavail;
     return {
       mount: label(mount),
       total_gb: (stats.blocks * stats.bsize) / GIB,
-      used_pct: reachable > 0 ? Math.round((100 * used) / reachable) : 0,
+      used_pct: usedPct(stats, process.platform),
       free_gb: (stats.bavail * stats.bsize) / GIB,
     };
   } catch {

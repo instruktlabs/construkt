@@ -187,7 +187,8 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
       expect(first).toMatch(
         /^orient - \w{3} \d{4}-\d\d-\d\d \d\d:\d\d:\d\d .*\(UTC[+-]\d\d:\d\d\)\n/,
       );
-      expect(first).toMatch(/\nenv: \S.* \(this machine\)\n {2}os: /);
+      // A virtual machine (as CI runners are) or a container adds a runs-in line first.
+      expect(first).toMatch(/\nenv: \S.* \(this machine\)\n( {2}runs in: .+\n)? {2}os: /);
       expect(first).toMatch(/\n {2}cpu: .*load \d+%/);
       expect(first).toMatch(/\n {2}ram: \d/);
       expect(first).toContain("history: no earlier calls on this machine");

@@ -47,7 +47,9 @@ to touch metal.
 
 Status: in development and not yet on npm. Until it is, install from a checkout
 with `--from` (below). [docs/harness-matrix.md](docs/harness-matrix.md) records
-what has been verified in each harness, and
+what has been verified in each harness,
+[docs/platforms.md](docs/platforms.md) what it does on Windows, Linux, macOS,
+in containers and in cloud agents' sandboxes, and
 [docs/blind-trials.md](docs/blind-trials.md) describes how it is tested with
 agents that are told nothing about it.
 
@@ -100,6 +102,18 @@ agents to know about you. An agent fills that in, and you approve it:
 
 Ask any agent to "set up construkt", or use the `construkt-setup` skill. To see
 what it would find without an agent: `construkt discover`.
+
+### In a container or a cloud agent's sandbox
+
+A process in a container sees the host's CPUs and memory. construkt reads the
+container's own limits and adds a line such as
+`limits: this process may use 2 CPUs and 2 GB - load 99%, 0.6 GB used (31%)`.
+Where the provider marks its sandbox (Claude Code cloud sessions, GitHub
+Copilot's cloud agent, Cursor's cloud agents, GitHub Actions), construkt says so
+with a `runs in:` line, notes that the clock zone is the machine's own, and does
+not offer a setup that would be lost when the session ends. To keep a config
+there, commit it and set `CONSTRUKT_CONFIG` to its path where the server is
+registered. Each provider's details are in [docs/platforms.md](docs/platforms.md).
 
 ## Install into a harness
 
@@ -220,6 +234,7 @@ bun run check        # types, lint, build, tests
 bun run build        # writes dist/construkt.mjs
 bun test tests/render.test.ts
 bun run trial -- --help   # blind trials; a dry run unless told otherwise
+bun run report       # what construkt says here, next to the platform's own tools
 ```
 
 The sources use only `node:` APIs, so the same file runs on Node and on Bun. The

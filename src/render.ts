@@ -1,12 +1,29 @@
 /** Turn a Snapshot into the short labeled text an agent reads, or into JSON. */
 
-import type { Disk, Env, Gpu, History, Remote, Snapshot, Storage, User } from "./model.ts";
+import type {
+  Disk,
+  Env,
+  Gpu,
+  History,
+  ProcessLimits,
+  Remote,
+  Snapshot,
+  Storage,
+  User,
+} from "./model.ts";
 import { toPlain } from "./model.ts";
+import { placeText } from "./place.ts";
 import { formatStamp } from "./timeinfo.ts";
 
 export const SETUP_LINE =
   "setup: not configured yet - discover finds this user's other machines and storage, " +
   "and config_set writes what they approve";
+
+/** In a machine made for one session, setting up here would be lost; say how to keep it. */
+export const EPHEMERAL_SETUP_LINE =
+  "setup: not configured - this machine is discarded after the session, so a config written " +
+  "here is lost. To keep one, commit it to the repository and set CONSTRUKT_CONFIG to its " +
+  "path where the server is registered";
 
 // ------------------------------------------------------------------- helpers
 
@@ -15,6 +32,11 @@ const known = <T>(value: T | null | undefined): value is T => value !== undefine
 function trim(value: number): string {
   const text = value.toFixed(1);
   return text.endsWith(".0") ? text.slice(0, -2) : text;
+}
+
+/** 1 -> '1 core', 8 -> '8 cores'. */
+function count(value: number, noun: string): string {
+  return `${value} ${noun}${value === 1 ? "" : "s"}`;
 }
 
 /** 64 -> '64 GB', 1.2 -> '1.2 GB', 1843 -> '1.8 TB'. */
@@ -86,6 +108,30 @@ function disksDetail(disks: Disk[], indent: string): string[] {
   return [`${indent}disks:`, ...disks.map((disk) => `${indent}  ${diskDetail(disk)}`)];
 }
 
+/** 'this process may use 2 CPUs and 2 GB - load 3%, 0.1 GB used (5%)'. */
+function limitsText(limits: ProcessLimits): string {
+  const caps: string[] = [];
+  if (known(limits.cpus)) caps.push(`${trim(limits.cpus)} ${limits.cpus === 1 ? "CPU" : "CPUs"}`);
+  if (known(limits.ram_gb)) caps.push(fmtSize(limits.ram_gb));
+  let text = `this process may use ${caps.join(" and ")}`;
+  const used: string[] = [];
+  if (known(limits.load_pct)) used.push(`load ${limits.load_pct}%`);
+  if (known(limits.ram_used_gb)) {
+    const pct =
+      known(limits.ram_gb) && limits.ram_gb > 0
+        ? ` (${Math.round((100 * limits.ram_used_gb) / limits.ram_gb)}%)`
+        : "";
+    // A fresh sandbox often holds well under a gigabyte, which "0 GB" would hide.
+    const amount =
+      limits.ram_used_gb < 1
+        ? `${Math.round(limits.ram_used_gb * 1024)} MB`
+        : fmtSize(limits.ram_used_gb);
+    used.push(`${amount} used${pct}`);
+  }
+  if (used.length > 0) text += ` - ${used.join(", ")}`;
+  return text;
+}
+
 // ------------------------------------------------------------------ sections
 
 function timeBlock(snap: Snapshot): string[] {
@@ -96,12 +142,14 @@ function timeBlock(snap: Snapshot): string[] {
 
 function envBlock(env: Env, detail = false): string[] {
   const lines = [`env: ${env.name} (this machine)`];
+  if (env.place) lines.push(`  runs in: ${placeText(env.place)}`);
   const osParts = [env.os, env.arch].filter(Boolean);
   if (osParts.length > 0) lines.push(`  os: ${osParts.join(", ")}`);
 
   const cpu: string[] = env.cpu ? [env.cpu] : [];
-  if (env.cores && env.threads) cpu.push(`${env.cores} cores / ${env.threads} threads`);
-  else if (env.threads) cpu.push(`${env.threads} threads`);
+  if (env.cores && env.threads)
+    cpu.push(`${count(env.cores, "core")} / ${count(env.threads, "thread")}`);
+  else if (env.threads) cpu.push(count(env.threads, "thread"));
   let cpuText = cpu.join(", ");
   if (known(env.cpu_load_pct)) {
     const load = `load ${env.cpu_load_pct}%`;
@@ -117,6 +165,7 @@ function envBlock(env: Env, detail = false): string[] {
     }
     lines.push(`  ram: ${ram}`);
   }
+  if (env.limits) lines.push(`  limits: ${limitsText(env.limits)}`);
 
   for (const gpu of env.gpus) lines.push(`  gpu: ${gpuLine(gpu)}`);
   if (env.gpus.length === 0 && env.gpu_note) lines.push(`  gpu: ${env.gpu_note}`);
@@ -167,7 +216,7 @@ function remoteDetail(remote: Remote, zone: string): string[] {
   const lines = [head];
   if (remote.hostname) lines.push(`    hostname: ${remote.hostname}`);
   if (remote.os) lines.push(`    os: ${remote.os}`);
-  const cpu = [remote.cpu, remote.threads ? `${remote.threads} threads` : undefined]
+  const cpu = [remote.cpu, remote.threads ? count(remote.threads, "thread") : undefined]
     .filter(Boolean)
     .join(", ");
   const load = known(remote.load_pct) ? `load ${remote.load_pct}%` : "";
@@ -281,7 +330,7 @@ export function renderText(snap: Snapshot, options: RenderOptions = {}): string 
   if (snap.user && (snap.user.name || snap.user.notes)) blocks.push(userBlock(snap.user));
   if (snap.history) blocks.push(historyBlock(snap.history, snap.tz));
   const tail = snap.notes.map((note) => `note: ${note}`);
-  if (!snap.configured) tail.push(SETUP_LINE);
+  if (!snap.configured) tail.push(snap.ephemeral ? EPHEMERAL_SETUP_LINE : SETUP_LINE);
   if (tail.length > 0) blocks.push(tail);
   return blocks.map((block) => block.join("\n")).join("\n\n");
 }

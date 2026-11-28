@@ -6,6 +6,10 @@
  * Field names are snake_case because they are the JSON output format.
  */
 
+import type { Place } from "./place.ts";
+
+export type { Place };
+
 export const SECTIONS = ["time", "env", "remotes", "storage", "user", "history"] as const;
 export type Section = (typeof SECTIONS)[number];
 
@@ -37,6 +41,18 @@ export interface Disk {
   kind?: string;
 }
 
+/**
+ * What this process may use, where that is less than the machine has: the CPU and
+ * memory limits of a container, a CI job or a cloud agent's sandbox.
+ */
+export interface ProcessLimits {
+  cpus?: number;
+  ram_gb?: number;
+  ram_used_gb?: number;
+  /** Share of the CPU limit in use, over the same short sample as the machine's load. */
+  load_pct?: number;
+}
+
 export interface Env {
   name: string;
   os?: string;
@@ -47,6 +63,9 @@ export interface Env {
   cpu_load_pct?: number;
   ram_total_gb?: number;
   ram_used_gb?: number;
+  limits?: ProcessLimits;
+  /** What kind of machine this is, when it is not an ordinary one. */
+  place?: Place;
   gpus: Gpu[];
   gpu_note?: string;
   disks: Disk[];
@@ -126,6 +145,8 @@ export interface Snapshot {
   user?: User;
   history?: History;
   configured: boolean;
+  /** The machine is made for this session and discarded after it, so a config written here is lost. */
+  ephemeral?: boolean;
   notes: string[];
   /** Zone used to print stored UTC times; a rendering hint, not part of the data. */
   tz: string;

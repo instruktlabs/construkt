@@ -120,6 +120,42 @@ export async function linuxKinds(entries: MountEntry[], sys: SysReader = sysfs):
 
 // --------------------------------------------------------------------- macOS
 
+/** A <key> followed by its value in diskutil's plist: true, false or a string. */
+function plistValue(text: string, key: string): string | boolean | undefined {
+  const match = new RegExp(
+    `<key>${key}</key>\\s*(?:<(true|false)\\s*/>|<string>([^<]*)</string>)`,
+  ).exec(text);
+  if (!match) return undefined;
+  return match[1] !== undefined ? match[1] === "true" : match[2];
+}
+
+/**
+ * The kind from `diskutil info -plist <mount>`: whether the disk is solid state,
+ * and the bus it is on. Apple's own SSDs sit on "Apple Fabric" (Apple silicon) or
+ * "PCI-Express" (Intel Macs).
+ */
+export function parseDiskutil(text: string): string | undefined {
+  const solid = plistValue(text, "SolidState");
+  const bus = plistValue(text, "BusProtocol");
+  const internal = plistValue(text, "Internal");
+  if (bus === "Disk Image") return "disk image";
+  const media = solid === true ? "SSD" : solid === false ? "HDD" : undefined;
+  const where =
+    bus === "Apple Fabric"
+      ? internal === false
+        ? undefined
+        : "internal"
+      : bus === "PCI-Express" || bus === "PCI"
+        ? "PCIe"
+        : typeof bus === "string" && ["USB", "Thunderbolt", "SATA", "SAS"].includes(bus)
+          ? bus
+          : undefined;
+  if (!media) return where === "internal" ? undefined : where;
+  // "HDD" alone means an internal spinning disk, as on Linux and Windows.
+  if (media === "HDD" && (where === "SATA" || where === "internal")) return "HDD";
+  return where ? `${where} ${media}` : media;
+}
+
 /** `//user@nas/media on /Volumes/media (smbfs, nodev, nosuid)` lines to network kinds. */
 export function parseMacMounts(text: string): Kinds {
   const kinds: Kinds = {};
@@ -151,8 +187,18 @@ export async function driveKinds(
       return await linuxKinds((options.mounts ?? []).filter((entry) => wanted.has(entry.mount)));
     }
     if (process.platform === "darwin") {
-      const result = await runner(["mount"], { timeoutS: 3 });
-      return ok(result) ? parseMacMounts(result.out) : {};
+      const [mounted, ...infos] = await Promise.all([
+        runner(["mount"], { timeoutS: 3 }),
+        ...disks.map((disk) => runner(["diskutil", "info", "-plist", disk.mount], { timeoutS: 5 })),
+      ]);
+      const kinds: Kinds = {};
+      disks.forEach((disk, index) => {
+        const info = infos[index];
+        const kind = info && ok(info) ? parseDiskutil(info.out) : undefined;
+        if (kind) kinds[disk.mount] = kind;
+      });
+      // A share mounted from another machine is "network", whatever it sits on there.
+      return { ...kinds, ...(ok(mounted!) ? parseMacMounts(mounted!.out) : {}) };
     }
   } catch {
     // a kind is a nicety; the usage figures stand without it

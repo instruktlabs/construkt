@@ -17,7 +17,13 @@ connected in this session; say so and stop.
 
 ## Setting it up
 
-Do the finding out yourself, then put one proposal in front of the user. Do not
+If `orient` says the machine is "made for this session only" (a cloud agent's
+sandbox or a CI job), do not set anything up there: the config would be lost when
+the session ends, and the user's other machines are out of reach from it. Tell
+the user that a config for such sessions has to be committed to the repository,
+with `CONSTRUKT_CONFIG` set to its path where the server is registered, and stop.
+
+Otherwise, do the finding out yourself, then put one proposal in front of the user. Do not
 ask them for anything you can measure or draft. They confirm; they do not fill in
 a form.
 
@@ -113,7 +119,10 @@ the current contents. Then send only the keys that change.
   (`storage.cache_s`), because asking costs a network round trip. Call `orient`
   with `fresh` to ask now, and `detail` to see free space in GB.
 - A disk has no kind after it: the platform did not say what it is. On Windows
-  the kind appears from the second call after a drive is attached.
+  and macOS the kind appears from the second call after a drive is attached.
+- A `limits:` line: this process runs in a container or a limited group, and may
+  use only what that line says, whatever the `cpu:` and `ram:` lines show for the
+  machine. Plan parallel work and memory against the limit.
 - `orient` prints a `note: config:` line: the file has a bad key or value. The
   line names it. The default applies until it is fixed.
 - A field is missing from the output (for example GPU load): it could not be

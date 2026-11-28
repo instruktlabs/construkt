@@ -149,6 +149,13 @@ test("detail puts each disk on its own line, with free space where it was measur
   );
 });
 
+test("one core is one core", () => {
+  // A GitHub-hosted Linux runner: 1 core, 2 threads.
+  const runner = env({ name: "runner", cores: 1, threads: 2 });
+  expect(renderText(snap({ env: runner }))).toContain("  cpu: 1 core / 2 threads");
+  expect(renderText(snap({ env: env({ name: "one", threads: 1 }) }))).toContain("  cpu: 1 thread");
+});
+
 test("unmeasured fields are left out, not guessed", () => {
   const box = env({ name: "box", threads: 4, gpu_note: "none detected (no nvidia-smi)" });
   expect(renderText(snap({ env: box }))).toBe(

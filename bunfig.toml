@@ -1,0 +1,3 @@
+[test]
+# Clears the variables that mark CI and cloud agents, so tests see an ordinary machine.
+preload = ["./tests/preload.ts"]

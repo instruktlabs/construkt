@@ -63,8 +63,12 @@ the real harness.
   `~/.agents/skills` was listed in `<available_skills>` and was the only text
   telling the model to call `orient`. This is why the skill description leads
   with "Call the orient tool before...".
-- **Config shape:** `opencode mcp add` writes `mcp.servers.<name>` with
-  `"type": "local"` and `command` as an array.
+- **Config shape:** servers live under `mcp.<name>` in
+  `~/.config/opencode/opencode.json` (or `.jsonc`), with `"type": "local"` and
+  `command` as an array. That is what 2.4.2 here and 1.18.30 on Linux both had.
+  (An earlier version of this page said `mcp.servers.<name>`; the files show
+  otherwise.) The two versions' `mcp add` commands differ: see
+  [platforms.md](platforms.md#installers-on-linux).
 - `opencode mcp list` printed "No MCP servers configured" for a project-level
   entry that was working.
 

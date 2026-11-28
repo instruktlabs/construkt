@@ -6,8 +6,10 @@ import { dirname, join } from "node:path";
 import { type Config, statePath } from "./config.ts";
 import { driveKinds, driveSetKey, type Kinds } from "./drives.ts";
 import { queryGpus } from "./gpu.ts";
+import { type Limits, limitedLoad, processLimits } from "./limits.ts";
 import { cpuLoad, disks, memory, mountTable, uptimeS } from "./load.ts";
-import type { Disk, Env } from "./model.ts";
+import type { Disk, Env, ProcessLimits } from "./model.ts";
+import { type Place, place } from "./place.ts";
 import { type Runner, run } from "./proc.ts";
 import * as specs from "./specs.ts";
 
@@ -25,11 +27,24 @@ export interface System {
   env(cfg: Config): Promise<Env>;
 }
 
+const GIB = 1024 ** 3;
+
+/** The model's form of what processLimits found, or undefined when nothing is limited. */
+export function limitsOf(found: Limits, loadPct?: number): ProcessLimits | undefined {
+  const limits: ProcessLimits = {};
+  if (found.cpus !== undefined) limits.cpus = found.cpus;
+  if (found.memory_bytes !== undefined) limits.ram_gb = found.memory_bytes / GIB;
+  if (found.memory_used_bytes !== undefined) limits.ram_used_gb = found.memory_used_bytes / GIB;
+  if (loadPct !== undefined) limits.load_pct = loadPct;
+  return Object.keys(limits).length > 0 ? limits : undefined;
+}
+
 /** Static specs are read once and cached; load is measured on every call. */
 export class LocalSystem implements System {
   readonly #runner: Runner;
   readonly #cacheFile: string | null;
   #specs: Promise<StaticSpecs> | undefined;
+  #place: Promise<Place | undefined> | undefined;
   #kinds: { key: string; kinds: Kinds } | undefined;
   #refreshing: string | undefined;
   #pending: Promise<void> | undefined;
@@ -51,9 +66,16 @@ export class LocalSystem implements System {
     return this.#specs;
   }
 
+  /** What kind of machine this is. It cannot change while the process runs. */
+  place(): Promise<Place | undefined> {
+    this.#place ??= place({ runner: this.#runner }).catch(() => undefined);
+    return this.#place;
+  }
+
   /** Read every static spec now, so the first snapshot does not pay for it. */
   warm(cfg?: Config): void {
     this.specs().catch(() => {});
+    this.place().catch(() => {});
     disks(cfg?.env_disks)
       .then((list) => this.#driveKinds(list))
       .catch(() => {});
@@ -83,16 +105,18 @@ export class LocalSystem implements System {
   /**
    * What kind of disk each mount is.
    *
-   * Windows can only be asked through PowerShell, which takes several seconds. A
-   * snapshot never waits for that: it uses the answer kept from last time, and
-   * when the set of disks has changed it asks again in the background, so the
-   * next snapshot has it. Elsewhere it is a few file reads and is simply awaited.
+   * Windows can only be asked through PowerShell, which takes several seconds, and
+   * macOS through diskutil, one process per disk. A snapshot never waits for
+   * either: it uses the answer kept from last time, and when the set of disks has
+   * changed it asks again in the background, so the next snapshot has it. On
+   * Linux it is a few file reads and is simply awaited.
    */
   async #driveKinds(list: Disk[]): Promise<Kinds> {
     if (list.length === 0) return {};
     const key = `${process.platform}|${driveSetKey(list)}`;
     if (this.#kinds?.key === key) return this.#kinds.kinds;
-    if (process.platform !== "win32" || this.#cacheFile === null) {
+    const slow = process.platform === "win32" || process.platform === "darwin";
+    if (!slow || this.#cacheFile === null) {
       const kinds = await driveKinds(list, { runner: this.#runner, mounts: await mountTable() });
       this.#kinds = { key, kinds };
       return kinds;
@@ -167,15 +191,25 @@ export class LocalSystem implements System {
   }
 
   async env(cfg: Config): Promise<Env> {
+    // A handful of file reads, needed before the sample so the limited group's
+    // CPU time can be counted over the same window.
+    const found = await processLimits().catch(
+      () => ({}) as Awaited<ReturnType<typeof processLimits>>,
+    );
     // The CPU sample comes first and alone: the child processes started below
     // would otherwise show up in the figure they are helping to report.
-    const [load, diskList] = await Promise.all([cpuLoad(), disks(cfg.env_disks)]);
+    const [load, diskList, limitedPct] = await Promise.all([
+      cpuLoad(),
+      disks(cfg.env_disks),
+      found.cpu_usage && found.cpus ? limitedLoad(found.cpu_usage, found.cpus) : undefined,
+    ]);
     const cpu = await specs.cpuName();
-    const [machine, ram, gpu, kinds] = await Promise.all([
+    const [machine, ram, gpu, kinds, where] = await Promise.all([
       this.specs(),
       memory(this.#runner),
       queryGpus(cfg.env_gpu, { runner: this.#runner, appleChip: specs.appleChip(cpu) }),
       this.#driveKinds(diskList),
+      this.place(),
     ]);
     return {
       name: cfg.env_name || machine.hostname,
@@ -187,6 +221,8 @@ export class LocalSystem implements System {
       cpu_load_pct: load,
       ram_total_gb: ram.total,
       ram_used_gb: ram.used,
+      limits: limitsOf(found, limitedPct),
+      place: where,
       gpus: gpu.gpus,
       gpu_note: gpu.note,
       disks: diskList.map((disk) =>

@@ -333,12 +333,16 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
   if (harness === "codex") {
     if (!user) throw new InstallError("codex has no project-level MCP config; use --scope user");
     const add = ["codex", "mcp", "add", NAME, "--", ...argv];
+    // Codex reads CODEX_HOME when it is set, and refuses to run at all if that
+    // folder does not exist yet (measured with 0.172.0 on Linux).
+    const codexHome = (options.home ? undefined : process.env.CODEX_HOME) || join(home, ".codex");
     steps.push({
       describe: `run: ${commandLine(add)}`,
       apply: async () => {
+        mkdirSync(codexHome, { recursive: true });
         // Codex rewrites its whole config file when it adds a server (key order
         // and number formats in other entries change), so keep a copy first.
-        backup(join(home, ".codex", "config.toml"));
+        backup(join(codexHome, "config.toml"));
         if (await cliHas(["codex", "mcp", "get", NAME])) {
           await cli(["codex", "mcp", "remove", NAME], "remove the old entry");
         }
@@ -347,7 +351,33 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     });
   } else if (harness === "opencode") {
     const add = ["opencode", "mcp", "add", ...(user ? ["--global"] : []), NAME, "--", ...argv];
-    steps.push({ describe: `run: ${commandLine(add)}`, apply: () => cli(add, "opencode mcp add") });
+    // OpenCode keeps its config in ~/.config/opencode on every platform. Every
+    // version seen keeps servers under mcp.<name>; only the CLI differs: 2.4.2
+    // takes the command after --, while 1.18.30 has no --global and prompts instead.
+    const configDir = user
+      ? join(
+          (options.home ? undefined : process.env.XDG_CONFIG_HOME) || join(home, ".config"),
+          "opencode",
+        )
+      : cwd;
+    const file =
+      ["opencode.json", "opencode.jsonc"].map((name) => join(configDir, name)).find(existsSync) ??
+      join(configDir, "opencode.json");
+    const entry = { type: "local", command: argv, enabled: true };
+    steps.push({
+      describe: `run: ${commandLine(add)}, or where that OpenCode has no --global, set mcp.${NAME} in ${file}`,
+      apply: async () => {
+        const binary = which("opencode");
+        const help = binary
+          ? await runner([binary, "mcp", "add", "--help"], { timeoutS: 30 })
+          : undefined;
+        if (help && ok(help) && `${help.out}${help.err}`.includes("--global")) {
+          return cli(add, "opencode mcp add");
+        }
+        backup(file);
+        return mergeJsonEntry(file, ["mcp", NAME], entry);
+      },
+    });
   } else if (harness === "gemini") {
     jsonStep(join(base, ".gemini", "settings.json"), ["mcpServers", NAME], bare);
   } else if (harness === "antigravity") {

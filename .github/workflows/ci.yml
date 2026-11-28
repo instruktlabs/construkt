@@ -30,3 +30,5 @@ jobs:
       - run: bun run lint
       # Builds dist/construkt.mjs, then tests the sources and that file on Node and Bun.
       - run: bun run test
+      # What an agent would read on this runner, next to the platform's own figures.
+      - run: bun run report

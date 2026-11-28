@@ -9,6 +9,7 @@ import {
   type Snapshot,
   type Storage,
 } from "./model.ts";
+import { hostOf } from "./place.ts";
 import { renderJson, renderText } from "./render.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { nowInfo } from "./timeinfo.ts";
@@ -46,6 +47,8 @@ export interface SnapshotOptions {
   store?: CallLog;
   /** Re-measure hosts and storage instead of using kept answers. */
   fresh?: boolean;
+  /** The environment variables that say who runs this machine; process.env by default. */
+  environ?: Record<string, string | undefined>;
 }
 
 export interface OrientOptions extends SnapshotOptions {
@@ -94,6 +97,7 @@ export async function snapshot(
     user: undefined,
     history: undefined,
     configured: cfg.exists,
+    ephemeral: undefined,
     notes: cfg.problems.map((problem) => `config: ${problem}`),
     tz: cfg.timezone,
   };
@@ -103,7 +107,19 @@ export async function snapshot(
     );
   }
 
-  if (chosen.includes("time")) snap.time = nowInfo(cfg.timezone, now);
+  const host = hostOf(options.environ);
+  if (host.ephemeral) snap.ephemeral = true;
+
+  if (chosen.includes("time")) {
+    snap.time = nowInfo(cfg.timezone, now);
+    // A cloud machine keeps its own zone (often UTC), not the user's.
+    if (host.host && cfg.timezone === "auto") {
+      snap.notes.push(
+        `time: this is ${host.host === "a CI job" ? "the CI machine" : `the ${host.host}`}'s ` +
+          "own zone, not necessarily the user's; time.timezone sets theirs",
+      );
+    }
+  }
 
   // Remote probes wait on the network, so they run while the local machine is measured.
   const freshness = { fresh: options.fresh === true };
