@@ -57,9 +57,43 @@ used. The line appears only when a limit is below what the machine has.
 
 A container is named as one from `/.dockerenv`, `/run/.containerenv` or a
 Kubernetes variable; a virtual machine from the CPU's hypervisor flag and the
-firmware's vendor name (macOS: `kern.hv_vmm_present`). On the laptop the root
-Docker socket is kept for root on purpose; rootless Docker (`docker --context
-rootless`) works there, but a real container has not been run with construkt yet.
+firmware's vendor name (macOS: `kern.hv_vmm_present`).
+
+### A real container: rootless Docker on the laptop
+
+The laptop's root Docker socket is kept for root on purpose, so this used rootless
+Docker (`docker --context rootless`, 29.9.2, cgroup v2 with the CPU and memory
+controllers delegated) and `node:22.13-bookworm-slim`, which has Node 22.13.1, the
+oldest Node construkt supports. The bundle was mounted read-only and run with
+`--cpus 2 --memory 2g` and a volume at `/work`:
+
+```
+env: box1 (this machine)
+  runs in: container
+  os: Debian GNU/Linux 12, x86_64
+  cpu: AMD Ryzen 7 3750H, 4 cores / 8 threads - load 1%
+  ram: 15 GB - 4 GB used (26%)
+  limits: this process may use 2 CPUs and 2 GB - load 1%, 27 MB used (1%)
+  disks:
+    / - 473 GB, 134 GB free (72% used)
+    /work - NVMe SSD, 473 GB, 134 GB free (72% used)
+```
+
+- **Limits matched the container's own files:** `cpu.max` 200000/100000 and
+  `memory.max` 2 GiB, while `nproc` and `/proc/meminfo` gave the host's 8 threads
+  and 15 GB. The process sees its cgroup as `/` (a cgroup namespace), and that
+  level holds the limits.
+- **The disk list was wrong until this run.** The container's `/` is an overlay,
+  which was skipped as not a real disk, and the first real mount left was
+  `/etc/hostname`, a file Docker mounts in from the host. Now a container's
+  overlay `/` is listed (with no kind, since the overlay cannot say), and nothing
+  under `/etc/` is. Percentages and free space agree with `df`.
+- **The MCP server works on Node 22.13** over stdio inside the limited container:
+  `initialize`, `tools/list` and an `orient` call all answered.
+- **As a non-root user** (`--user node`, `HOME=/home/node`) the call log was kept
+  in `~/.local/state/construkt` and the second call saw the first.
+- **A container is not called short-lived.** Nothing in a container says whether
+  it will be kept, so construkt makes the usual offer to set up.
 
 ## Cloud agents
 

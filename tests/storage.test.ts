@@ -208,6 +208,27 @@ describe("what kind of disk a mount is", () => {
     ]);
   });
 
+  test("Linux: in a container, its own root counts and the host's files under /etc do not", () => {
+    // /proc/mounts inside rootless Docker on the laptop, with a volume added.
+    const container = [
+      "overlay / overlay rw,lowerdir=/home/u/.local/share/docker/snapshots/131/fs 0 0",
+      "proc /proc proc rw 0 0",
+      "tmpfs /dev tmpfs rw 0 0",
+      "/dev/nvme0n1p2 /etc/hostname btrfs rw,subvol=/@home 0 0",
+      "/dev/nvme0n1p2 /etc/hosts btrfs rw,subvol=/@home 0 0",
+      "/dev/nvme0n1p2 /etc/resolv.conf btrfs rw,subvol=/@home 0 0",
+      "/dev/nvme0n1p2 /work btrfs rw,subvol=/@home 0 0",
+    ].join("\n");
+    expect(mountTableFromProc(container).map((entry) => entry.mount)).toEqual(["/", "/work"]);
+    // On a host, an overlay anywhere but "/" is someone else's container.
+    const host = [
+      "/dev/nvme0n1p2 / btrfs rw 0 0",
+      "overlay /var/lib/docker/overlay2/abc/merged overlay rw 0 0",
+      "overlay /mnt/build overlay rw 0 0",
+    ].join("\n");
+    expect(mountTableFromProc(host).map((entry) => entry.mount)).toEqual(["/"]);
+  });
+
   test("macOS: shares are recognised from the mount list", () => {
     const text = [
       "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",

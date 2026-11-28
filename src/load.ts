@@ -15,10 +15,14 @@ const PSEUDO_FS = new Set([
   "devtmpfs", "efivarfs", "fusectl", "hugetlbfs", "mqueue", "nsfs", "overlay", "proc", "pstore",
   "ramfs", "rpc_pipefs", "securityfs", "squashfs", "sysfs", "tmpfs", "tracefs",
 ]);
+// /etc/ is for the files Docker mounts into a container from the host's disk
+// (/etc/hostname, /etc/hosts, /etc/resolv.conf): files, not somewhere to write.
 // biome-ignore format: a compact list reads better
 const SKIP_MOUNT_PREFIXES = [
-  "/snap/", "/boot", "/run/", "/dev/", "/sys/", "/proc/", "/var/lib/docker/",
+  "/snap/", "/boot", "/run/", "/dev/", "/sys/", "/proc/", "/var/lib/docker/", "/etc/",
 ];
+// A container's own root: an overlay on the host's disk, and where a job writes.
+const OVERLAY_FS = new Set(["overlay", "fuse.fuse-overlayfs"]);
 
 function cpuTimes(): { idle: number; total: number } {
   let idle = 0;
@@ -107,8 +111,10 @@ export function mountTableFromProc(text: string): MountEntry[] {
     if (!device || !rawMount || !fstype) continue;
     const mount = unescapeMount(rawMount);
     const kind = fstype.toLowerCase();
+    const containerRoot = mount === "/" && OVERLAY_FS.has(kind);
     // A share is named host:/path or //host/share, so it is known by its filesystem.
-    if (PSEUDO_FS.has(kind) || !(device.startsWith("/") || NETWORK_FS.has(kind))) continue;
+    const real = device.startsWith("/") || NETWORK_FS.has(kind);
+    if (!containerRoot && (PSEUDO_FS.has(kind) || !real)) continue;
     if (SKIP_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix)) || seen.has(device)) {
       continue;
     }
