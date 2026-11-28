@@ -1,0 +1,44 @@
+[project]
+name = "construkt"
+version = "0.1.0"
+description = "MCP server that tells an agent where it is running: machine, load, reachable hosts, user and local time."
+authors = [
+    { name = "Matt Kissinger", email = "125378628+matthew-kissinger@users.noreply.github.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "fastmcp>=4.2.6,<4.3",
+    "platformdirs>=4.3",
+    "psutil>=6.0",
+    "tomlkit>=0.13",
+    "tzdata>=2024.1; sys_platform == 'win32'",
+    "tzlocal>=5.2",
+]
+
+[project.scripts]
+construkt = "construkt.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# FastMCP injects the context through a call in the argument default.
+ignore = ["B008"]
