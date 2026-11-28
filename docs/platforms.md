@@ -13,6 +13,7 @@ yet, not that it fails.
 | Full test suite | Passes | Passes on the laptop and in CI | Passes in CI |
 | Disk kinds | PowerShell storage query, in the background, kept in `specs.json` | `/sys/block`: rotational flag, NVMe, USB, SD | `diskutil info -plist`, one per disk, in the background, kept in `specs.json` |
 | Disk percentage | As Explorer shows it | As `df` shows it; a test compares the two | Size minus free, because `/` is a small sealed volume on APFS; a test compares with `df` |
+| Memory in use | Total minus what Windows reports free | Total minus `MemAvailable` | Total minus free, speculative and inactive pages from `vm_stat`; a test checks this is never less than the kernel's own free count |
 | Config | `%LOCALAPPDATA%\construkt\config.toml` | `$XDG_CONFIG_HOME/construkt/config.toml`, else `~/.config/...` | `~/Library/Application Support/construkt/config.toml` |
 | First call on a new machine | About 2.8 s (the physical core count needs PowerShell once) | About 0.3 s | Not measured on real hardware |
 
@@ -23,6 +24,11 @@ Things to know:
   the process, where Node follows it (measured with Bun 1.4.5 and Node 22.23).
   construkt reads the variable itself so both runtimes agree. This broke the trial
   driver's path checks on macOS until it was fixed.
+- **Speculative pages are free on macOS.** XNU counts them in `free_count`
+  (`vm_page_free_count + speculative_count`), while `vm_stat` prints them apart
+  from "Pages free". Reading only that line put a CI runner at 9.9 GB used of
+  14 GB; with them it is 7.2 GB. Activity Monitor's own "Memory Used" formula is
+  not documented, so it is not copied.
 - **macOS has been seen only in CI.** The CI log of every run prints construkt's
   output next to `df`, `diskutil`, `sysctl` and `vm_stat` (`bun run report`). The
   `diskutil` kind names were written from Apple's documented keys and have not

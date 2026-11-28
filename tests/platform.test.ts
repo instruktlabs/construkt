@@ -1,8 +1,9 @@
 /** Where this runs (cloud agents, CI, containers, VMs) and the macOS specifics. */
 
 import { describe, expect, test } from "bun:test";
+import os from "node:os";
 import { parseDiskutil } from "../src/drives.ts";
-import { disks, usedPct } from "../src/load.ts";
+import { availableFromVmStat, disks, usedPct } from "../src/load.ts";
 import { hostOf, kindOf, place, placeText, vmPlatform } from "../src/place.ts";
 import { run } from "../src/proc.ts";
 import { EPHEMERAL_SETUP_LINE, renderText, SETUP_LINE } from "../src/render.ts";
@@ -186,6 +187,27 @@ describe("macOS disks", () => {
     expect(parseDiskutil("")).toBeUndefined();
   });
 
+  test("memory free counts the speculative pages the kernel counts as free", () => {
+    // The first lines of vm_stat on the macOS CI runner, 2026-11-28 (14 GiB of RAM).
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                                    23643.",
+      "Pages active:                                 410048.",
+      "Pages inactive:                               244319.",
+      "Pages speculative:                            176909.",
+      "Pages throttled:                                   0.",
+      "Pages wired down:                              61762.",
+      "Pages purgeable:                                4702.",
+    ].join("\n");
+    const available = availableFromVmStat(vmStat)!;
+    expect(available).toBe((23643 + 176909 + 244319) * 16384);
+    const total = 15032385536;
+    // In use: 7.2 GB, where leaving speculative pages out gave the 9.9 GB the runner printed.
+    expect(Math.round(((total - available) / 1024 ** 3) * 10) / 10).toBe(7.2);
+    expect(availableFromVmStat("Pages free: 10.")).toBeUndefined();
+    expect(availableFromVmStat("")).toBeUndefined();
+  });
+
   test("the startup disk's fullness counts every volume in its container", () => {
     // "/" on APFS: 460 GiB container, the sealed system volume holds about 10 GiB,
     // the container has 281 GiB free. The disk is 39% full, not 3%.
@@ -206,6 +228,20 @@ async function dfRoot(): Promise<{ size: number; used: number; avail: number } |
   const [size, used, avail] = cells.slice(1, 4).map(Number);
   return size && used !== undefined && avail !== undefined ? { size, used, avail } : undefined;
 }
+
+// Node's os.freemem() on macOS is the kernel's free_count, which includes the
+// speculative pages; free plus speculative plus inactive can never be less.
+test.skipIf(process.platform !== "darwin")(
+  "this Mac's available memory includes all the kernel calls free",
+  async () => {
+    const out = await run(["vm_stat"], { timeoutS: 5 });
+    const available = availableFromVmStat(out.out);
+    expect(available).toBeDefined();
+    // Memory moves between the two readings; a 5% margin covers that.
+    expect(available!).toBeGreaterThanOrEqual(os.freemem() * 0.95);
+    expect(available!).toBeLessThanOrEqual(os.totalmem());
+  },
+);
 
 // Runs on the real machine: Linux and macOS in CI, and wherever the suite is run.
 describe.skipIf(process.platform === "win32")("this machine's root disk, against df", () => {

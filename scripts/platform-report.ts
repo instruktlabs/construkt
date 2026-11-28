@@ -95,7 +95,9 @@ try {
       "hw.memsize",
       "kern.hv_vmm_present",
     ]);
-    await step("vm_stat", ["sh", "-c", "vm_stat | head -n 8"]);
+    await step("vm_stat: construkt counts free, speculative and inactive pages as available", [
+      "vm_stat",
+    ]);
     await step("sw_vers", ["sw_vers"]);
   } else if (process.platform === "win32") {
     await step("logical disks", [

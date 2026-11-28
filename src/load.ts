@@ -53,15 +53,32 @@ async function availableBytes(runner: Runner): Promise<number> {
     if (kb) return Number(kb) * 1024;
   }
   if (process.platform === "darwin") {
-    // os.freemem() counts only free pages here; inactive pages are reusable too.
     const result = await runner(["vm_stat"], { timeoutS: 2 });
-    const pageSize = Number(/page size of (\d+) bytes/.exec(result.out)?.[1]);
-    const pages = (label: string) =>
-      Number(new RegExp(`^${label}:\\s+(\\d+)`, "m").exec(result.out)?.[1]);
-    const usable = pages("Pages free") + pages("Pages inactive");
-    if (ok(result) && pageSize > 0 && usable > 0) return usable * pageSize;
+    const usable = ok(result) ? availableFromVmStat(result.out) : undefined;
+    if (usable !== undefined) return usable;
   }
   return os.freemem();
+}
+
+/**
+ * Bytes a new process could use, from `vm_stat`: free, speculative and inactive pages.
+ *
+ * The kernel counts speculative pages as free (XNU's vm_stats():
+ * `free_count = vm_page_free_count + speculative_count`), and vm_stat prints them
+ * apart, taking them out of "Pages free" (`free_count - speculative_count`), so
+ * both lines are needed. Leaving them out overstated memory in use by 2.7 GB of
+ * 14 GB on a macOS CI runner. Inactive pages can be reused as well.
+ */
+export function availableFromVmStat(text: string): number | undefined {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  const pages = (label: string) => {
+    const value = new RegExp(`^${label}:\\s+(\\d+)`, "m").exec(text)?.[1];
+    return value === undefined ? undefined : Number(value);
+  };
+  const free = pages("Pages free");
+  if (!(pageSize > 0) || free === undefined) return undefined;
+  const usable = free + (pages("Pages speculative") ?? 0) + (pages("Pages inactive") ?? 0);
+  return usable > 0 ? usable * pageSize : undefined;
 }
 
 /** Total and used memory in GiB, where used is total minus available. */
