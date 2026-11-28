@@ -21,6 +21,13 @@ def _cmd_orient(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .server import serve
+
+    serve()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="construkt",
@@ -42,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     orient.add_argument("--no-log", action="store_true", help="do not record this call")
     orient.set_defaults(run=_cmd_orient)
+
+    serve = commands.add_parser("serve", help="run the MCP server over stdio")
+    serve.set_defaults(run=_cmd_serve)
     return parser
 
 
