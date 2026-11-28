@@ -45,6 +45,7 @@ export function cleanCpuName(raw: string): string {
     .replace(/\((R|TM|tm|r)\)/g, "")
     .replace(/\s+@\s+[\d.]+\s*[GM]Hz/, "")
     .replace(/\s+\d+-Core Processor\b/, "")
+    .replace(/\s+with Radeon\b.*$/i, "")
     .replace(/\s+(CPU|Processor)\b/, "")
     .replace(/\s+/g, " ")
     .trim();

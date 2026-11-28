@@ -195,7 +195,12 @@ describe("probe output", () => {
       "connection refused",
     ],
     ["a missing ssh client", { code: null, missing: true }, "ssh not installed"],
-    ["anything else", { code: 255, err: "something new" }, "ssh exit 255"],
+    [
+      "anything else",
+      { code: 255, err: "Warning: x\nsomething new\r\n" },
+      "ssh exit 255: something new",
+    ],
+    ["nothing said", { code: 255, err: "" }, "ssh gave no output (exit 255)"],
   ];
 
   test.each(failures)("failures are classified: %s", (_label, fields, reason) => {

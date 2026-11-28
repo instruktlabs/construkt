@@ -3,7 +3,8 @@
  *
  * Each harness is handled the least invasive way available:
  *
- * - Where the harness has its own `mcp add` command (Claude Code, Codex, OpenCode),
+ * - Where the harness has its own `mcp add` command (Claude Code, Codex, OpenCode,
+ *   Antigravity, Cline),
  *   that command is used, so the harness writes its own config in its own format.
  * - Otherwise one key is merged into the harness's JSON file. Everything else in
  *   the file is kept, a `.bak` copy is written first, and a file that is not plain
@@ -36,6 +37,7 @@ export const HARNESSES = [
   "cursor",
   "vscode",
   "opencode",
+  "cline",
 ] as const;
 export const RUNTIMES = ["bun", "node"] as const;
 export const BUNDLE = "construkt.mjs";
@@ -350,8 +352,36 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     jsonStep(join(base, ".gemini", "settings.json"), ["mcpServers", NAME], bare);
   } else if (harness === "antigravity") {
     if (!user) throw new InstallError("antigravity is configured per user; use --scope user");
-    jsonStep(join(home, ".gemini", "config", "mcp_config.json"), ["mcpServers", NAME], bare);
-    skillRoot = join(home, ".gemini", "config", "skills");
+    // The CLI (agy) and the desktop app read this one file. The skill stays in
+    // ~/.agents/skills, which Antigravity lists.
+    const path = join(home, ".gemini", "config", "mcp_config.json");
+    if (which("agy")) {
+      const add = ["agy", "mcp", "add", NAME, "--", ...argv];
+      steps.push({
+        describe: `run: ${commandLine(add)}`,
+        apply: () => {
+          backup(path);
+          return cli(add, "agy mcp add");
+        },
+      });
+    } else {
+      jsonStep(path, ["mcpServers", NAME], bare);
+    }
+  } else if (harness === "cline") {
+    if (!user) throw new InstallError("cline is configured per user; use --scope user");
+    const path = join(home, ".cline", "data", "settings", "cline_mcp_settings.json");
+    if (which("cline")) {
+      const add = ["cline", "mcp", "add", NAME, "--yes", "--", ...argv];
+      steps.push({
+        describe: `run: ${commandLine(add)}`,
+        apply: () => {
+          backup(path);
+          return cli(add, "cline mcp add");
+        },
+      });
+    } else {
+      jsonStep(path, ["mcpServers", NAME], { transport: stdio });
+    }
   } else if (harness === "cursor") {
     jsonStep(join(base, ".cursor", "mcp.json"), ["mcpServers", NAME], stdio);
   } else if (harness === "vscode") {

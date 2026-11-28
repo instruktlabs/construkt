@@ -29,6 +29,17 @@ history: 3 calls in the last 24h
   prev: 2026-11-27 23:40 EST from codex
 ```
 
+## Why
+
+Proprioception is the sense that tells you where your own body is and what it is
+doing, without looking. Agents do not have one. A model starts a session not
+knowing which machine it is on, whether that machine is already busy, what else
+it can reach, or what day it is, and it will guess rather than ask. construkt is
+that missing sense, as one tool call.
+
+People who have lost touch with reality are told to go touch grass. Agents need
+to touch metal.
+
 Status: in development and not yet on npm. Until it is, install from a checkout
 with `--from` (below). [docs/harness-matrix.md](docs/harness-matrix.md) records
 what has been verified in each harness.
@@ -67,7 +78,7 @@ construkt install opencode
 construkt install cursor
 ```
 
-Also `gemini`, `antigravity` and `vscode`. Options:
+Also `antigravity`, `cline`, `gemini` and `vscode`. Options:
 
 - `--from <dir | file | package spec>` launches from somewhere other than the
   published package: a checkout (its `dist/construkt.mjs` is run directly), a

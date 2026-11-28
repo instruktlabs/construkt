@@ -109,7 +109,15 @@ export function classifyFailure(result: RunResult, timeoutS: number): string {
   if (err.includes("no route to host") || err.includes("network is unreachable")) {
     return "no route";
   }
-  return `ssh exit ${result.code}`;
+  // Anything else: pass on what ssh itself said, so the reason can be acted on.
+  const said = result.err
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[\x00-\x1f\x7f]/g, "").trim())
+    .filter(Boolean)
+    .pop();
+  if (said) return `ssh exit ${result.code}: ${said.slice(0, 100)}`;
+  // Seen where a harness sandboxes its MCP servers and ssh is not allowed to run.
+  return `ssh gave no output (exit ${result.code})`;
 }
 
 export function remoteFromFacts(base: Remote, facts: ProbeFacts, elapsedS: number): Remote {

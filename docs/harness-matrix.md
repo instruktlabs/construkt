@@ -3,11 +3,11 @@
 What each harness actually showed its model, measured on 2026-11-28 on Windows 11.
 "Not observed" means nobody has looked yet, not that it fails.
 
-The first round used construkt 0.1.0 (Python, FastMCP 4.2.6). The Claude Code and
-OpenCode rows were run again the same day with 0.2.0 (TypeScript, the official MCP
-SDK 2.4.0, started with Bun 1.4.2) and gave the same results. The Codex
-registration was redone with 0.2.0; everything else on this page that is not
-about startup time or the wire format dates from the first round.
+Three rounds, all on that day. The first used construkt 0.1.0 (Python, FastMCP
+4.2.6). The second re-ran Claude Code and OpenCode with 0.2.0 (TypeScript, the
+official MCP SDK 2.4.0, started with Bun 1.4.2) and gave the same results. The
+third, also 0.2.0, added Codex with a model, Cursor, Antigravity and Cline, the
+three desktop apps, and the first remote host that answered.
 
 ## Summary
 
@@ -15,15 +15,19 @@ about startup time or the wire format dates from the first round.
 |---|---|---|---|---|---|---|---|
 | Claude Code | 2.1.332 | `claude mcp add-json` | Yes (`claude -p`) | `orient` fully loaded; other three deferred, names only | Injected, under a `## construkt` heading | One plain text block | `claude-code` |
 | OpenCode | 2.4.2 | `opencode mcp add` | Yes (`opencode run`) | None in context; found through its `search` / `execute` code tool | Not present in the run observed | Plain text | `opencode` |
-| Codex CLI | 0.172.0 | `codex mcp add` | No: account usage limit until 2026-11-29 | Not observed | Not observed | Not observed | Not observed |
-| Cursor | 3.32.4 | Not applied | No: no headless agent on this machine | Not observed | Not observed | Not observed | Not observed |
+| Codex CLI | 0.172.0 | `codex mcp add` | Yes (`codex exec`, `gpt-6.2-sol`, API key) | All four listed; it reported finding the description through tool discovery | Present, quoted exactly | Plain text | `codex-mcp-client` |
+| Codex desktop | 26.1120 | shares `~/.codex/config.toml` | Yes (typed into the app, 6.2 Sol, API key) | construkt listed under Sources | Not observed | Plain text | `codex-mcp-client` |
+| Cursor CLI | 2026.11.22 | `~/.cursor/mcp.json` | Yes (`cursor-agent -p`) | Names of all four; the model's two answers about the description disagreed | Present, quoted exactly | Plain text | `Cursor` |
+| Cursor desktop | 3.32.4 | shares `~/.cursor/mcp.json` | No: this agent may click in an IDE but not type | Shown connected: "4 tools, 1 resource enabled" | Not observed | Not observed | Not observed |
+| Antigravity CLI | 1.5.19 | `agy mcp add` | Yes (`agy -p`, `gemini-4-carbon-medium`) | Names only, marked lazy; schemas are files on disk | Written to a file on disk, not put in context | Plain text, with its own timestamps in front | `antigravity-client` |
+| Antigravity desktop | not read | shares `~/.gemini/config/mcp_config.json` | No: the selected model was out of quota | Shown: "4 tools enabled" | Not observed | Not observed | Not observed |
+| Cline CLI | 3.0.76 | `cline mcp add --yes` | No: its provider sign-in had expired | Not observed | Not observed | Not observed | Not observed |
 | Gemini CLI | not installed | Not applied | No | Not observed | Not observed | Not observed | Not observed |
-| Antigravity | not checked | Not applied | No | Not observed | Not observed | Not observed | Not observed |
 | VS Code Copilot | not installed | Not applied | No | Not observed | Not observed | Not observed | Not observed |
 
-The installer's output for every harness is covered by unit tests. Only the
-Claude Code, Codex and OpenCode paths have been run against the real harness.
-
+The installer's output for every harness is covered by unit tests. The Claude
+Code, Codex, OpenCode, Cursor, Antigravity and Cline paths have been run against
+the real harness.
 ## Claude Code 2.1.332
 
 - **Always-load works.** With `_meta: {"anthropic/alwaysLoad": true}` on `orient`,
@@ -66,8 +70,57 @@ Claude Code, Codex and OpenCode paths have been run against the real harness.
   entry it dropped an empty `args = []`, changed `120` to `120.0` and re-sorted
   the `env` keys. No values changed. The installer now copies the file to
   `config.toml.bak` first.
-- No model run: the account was at its usage limit.
+- First round: no model run, the account was at its usage limit.
+- Third round, with an API key and `gpt-6.2-sol`: `codex exec` listed all four
+  tools, quoted the server instructions exactly and returned the snapshot as
+  plain text. It ran the call in a read-only sandbox without asking.
+- **Desktop app** (it appears in the Start menu as ChatGPT): it reads the same
+  `~/.codex` sign-in and config. It kept showing the old account's "out of usage"
+  banner until it was restarted, because it had been started before the key was
+  added. After a restart it ran on the key, listed construkt under Sources and
+  returned the snapshot.
 
+## Cursor
+
+- **CLI (`cursor-agent` 2026.11.22).** `cursor-agent mcp list` showed
+  `construkt: ready`. The model had the server instructions, quoted exactly.
+- **Tool calls need approval.** In print mode the first call came back as
+  "User rejected MCP: construkt-orient". With
+  `{"permissions": {"allow": ["Mcp(construkt:orient)"]}}` in the project's
+  `.cursor/cli.json` it went through.
+- **ssh does not run inside its sandbox.** Cursor's CLI starts MCP servers in a
+  sandbox where `ssh` is not found on `PATH` and starting it returns exit 255 with
+  no output. A remote that Claude Code, Codex and Antigravity all reached showed
+  as `unreachable (ssh direct, ssh gave no output (exit 255))`, with the right
+  `last seen` time. The CLI has a `--sandbox disabled` flag; it was not tried.
+  - Because the result cache is shared, that failure is what every other harness
+    sees for the next 60 seconds.
+- **Desktop app.** Customize > MCPs listed construkt as connected, "4 tools, 1
+  resource enabled", from the same `~/.cursor/mcp.json`. No model run there.
+
+## Antigravity
+
+- **CLI (`agy` 1.5.19).** `agy mcp add` writes `~/.gemini/config/mcp_config.json`,
+  and the desktop app reads the same file.
+- **Tools are lazy.** The model saw the four tool names under `# construkt`,
+  marked `Lazy`, and called `orient` through a `call_mcp_tool` wrapper. The
+  schemas and the server instructions are written to files under
+  `~/.gemini/antigravity-cli/mcp/construkt/`, to be read on demand; neither was
+  in the starting context.
+- **Skill description carried the trigger again.** `construkt-setup` from
+  `~/.agents/skills` was listed, so the installer no longer makes a separate copy
+  for Antigravity.
+- **Result:** the plain text, with `Created At` / `Completed At` lines added in
+  front by the wrapper.
+- **Desktop app.** Customizations > Installed > MCP Servers listed construkt with
+  "4 tools enabled". The selected model was out of quota, so no model run.
+
+## Cline 3.0.76
+
+- `cline mcp add construkt --yes -- ...` registered the server without its
+  wizard. The entry in `~/.cline/data/settings/cline_mcp_settings.json` is
+  `{"transport": {"type": "stdio", "command": ..., "args": [...]}}`.
+- No model run: `cline` stopped with "cline-pass requires re-authentication".
 ## Protocol eras
 
 Checked with raw JSON-RPC over stdio against `construkt serve` (0.2.0, on Bun and
@@ -144,6 +197,10 @@ Token figures are characters divided by 3.5, not a tokenizer count.
 - `probe.ps1` ran under Windows PowerShell here (about 2 s, mostly PowerShell and
   CIM startup).
 - Both scripts are unchanged, byte for byte, between 0.1.0 and 0.2.0.
-- No live remote has answered over ssh yet. On the test day every configured host
-  timed out (Tailscale was logged out on this machine), which did confirm the
-  unreachable path, the 2 second timeout and the shared cache.
+- First live remote, third round: `hub` (a CachyOS laptop on a direct link, ssh
+  alias `direct`) answered in about 0.28 s with its OS, CPU, 15 GB of memory, a
+  GTX 1660 Ti with live figures, and its load. The same host probed correctly
+  from Claude Code, Codex, Antigravity and the command line, and the second call
+  within a minute showed `checked 37s ago` from the shared cache.
+- Earlier, every configured host timed out (Tailscale was logged out on this
+  machine), which confirmed the unreachable path and the 2 second timeout.

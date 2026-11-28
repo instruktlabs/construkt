@@ -286,6 +286,10 @@ describe("harnesses", () => {
     expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
   });
 
+  // Bun is installed, but no harness has a command line tool of its own.
+  const withoutHarnessClis = (name: string) =>
+    name === "bun" || name === "bunx" ? which(name) : undefined;
+
   const shapes: [string, string, string, string, Record<string, unknown>][] = [
     ["cursor", "user", ".cursor/mcp.json", "mcpServers", { type: "stdio" }],
     ["cursor", "project", ".cursor/mcp.json", "mcpServers", { type: "stdio" }],
@@ -298,16 +302,39 @@ describe("harnesses", () => {
   test.each(shapes)(
     "%s at %s scope gets the documented entry shape in %s",
     async (harness, scope, file, key, extra) => {
-      await install(harness, { scope, runner: fakeCli().runner, which, home, cwd });
+      const runner = fakeCli().runner;
+      await install(harness, { scope, runner, which: withoutHarnessClis, home, cwd });
       const base = scope === "user" ? home : cwd;
       expect(read(join(base, file))[key].construkt).toEqual({ ...BUNX, ...extra });
     },
   );
 
-  test("antigravity skill goes to its own folder", async () => {
-    await install("antigravity", { runner: fakeCli().runner, which, home, cwd });
-    const skill = join(home, ".gemini", "config", "skills", "construkt-setup", "SKILL.md");
-    expect(existsSync(skill)).toBe(true);
+  test("antigravity and cline use their own add commands when their cli is installed", async () => {
+    const cli = fakeCli();
+    const options = { runner: cli.runner, which, home, cwd };
+    await install("antigravity", options);
+    await install("cline", options);
+
+    expect(cli.calls).toEqual([
+      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
+      ["mcp", "add", "construkt", "--yes", "--", "bunx", "construkt", "serve"],
+    ]);
+    // Both list skills from the shared folder; neither gets a copy of its own.
+    expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(home, ".gemini"))).toBe(false);
+  });
+
+  test("cline without its cli gets an entry in its settings file", async () => {
+    await install("cline", { runner: fakeCli().runner, which: withoutHarnessClis, home, cwd });
+    const settings = read(join(home, ".cline", "data", "settings", "cline_mcp_settings.json"));
+    expect(settings.mcpServers.construkt).toEqual({ transport: { ...BUNX, type: "stdio" } });
+  });
+
+  test("antigravity and cline have no project scope", async () => {
+    for (const harness of ["antigravity", "cline"]) {
+      const attempt = install(harness, { scope: "project", which, home, cwd });
+      await expect(attempt).rejects.toThrow("use --scope user");
+    }
   });
 
   test("a missing harness cli gives the command to run by hand", async () => {

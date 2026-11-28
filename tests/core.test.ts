@@ -82,6 +82,7 @@ test.each([
   ["Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz", "Intel Core i7-9700K"],
   ["AMD Ryzen 9 7950X 16-Core Processor            ", "AMD Ryzen 9 7950X"],
   ["Apple M4 Pro", "Apple M4 Pro"],
+  ["AMD Ryzen 7 3750H with Radeon Vega Mobile Gfx", "AMD Ryzen 7 3750H"],
 ])("cpu name %p is cleaned to %p", (raw, clean) => {
   expect(cleanCpuName(raw)).toBe(clean);
 });
