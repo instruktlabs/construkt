@@ -7,12 +7,14 @@
  */
 
 import { parseArgs } from "node:util";
-import { applyChanges, ConfigError, configPath, describe } from "./config.ts";
+import { applyChanges, ConfigError, configPath, describe, load as loadConfig } from "./config.ts";
+import { candidates, discover } from "./discover.ts";
 import { Store } from "./history.ts";
 import { HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
 import { probeReport, SshProber } from "./remotes.ts";
 import { serve } from "./server.ts";
 import { orient } from "./snapshot.ts";
+import { StorageProber } from "./storage.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage: construkt <command> [options]
@@ -21,14 +23,19 @@ Tells an agent where it is running: machine, load, reachable hosts, user and loc
 
 commands:
   orient    print the snapshot
-              -s, --sections <list>  comma separated: time,env,remotes,user,history
+              -s, --sections <list>  comma separated: time,env,remotes,storage,user,history
               -f, --format <fmt>     text (default) or json
+              --fresh                re-check hosts and storage instead of using kept answers
+              --detail               every disk with free space, each host and target in full
               --client <name>        name recorded in the invocation log (default: cli)
               --no-log               do not record this call
   serve     run the MCP server over stdio
   probe <host>
             test whether a host is reachable over ssh
               --timeout <seconds>    connect timeout (default: 5)
+  discover  list the ssh hosts and cloud storage that could be added to the config,
+            from your ssh config, Tailscale and rclone; contacts nothing
+              --test                 also test each one and print the change that adds it
   config path | show | set <key=value>...
             show or change the config file; a value is JSON or a plain string
   install <harness>
@@ -69,6 +76,8 @@ async function cmdOrient(args: string[]): Promise<number> {
     sections: { type: "string", short: "s" },
     format: { type: "string", short: "f", default: "text" },
     client: { type: "string", default: process.env.CONSTRUKT_CLIENT || "cli" },
+    fresh: { type: "boolean", default: false },
+    detail: { type: "boolean", default: false },
     "no-log": { type: "boolean", default: false },
   });
   if (values.format !== "text" && values.format !== "json") {
@@ -81,6 +90,9 @@ async function cmdOrient(args: string[]): Promise<number> {
       client: values.client,
       store,
       prober: new SshProber(undefined, store),
+      storage: new StorageProber(undefined, store),
+      fresh: values.fresh,
+      detail: values.detail,
       record: !values["no-log"],
     }),
   );
@@ -96,6 +108,32 @@ async function cmdProbe(args: string[]): Promise<number> {
   const report = await probeReport(positionals[0]!, { prober: new SshProber(), timeoutS });
   print(report);
   return report.split("\n")[0]!.includes(" - up (") ? 0 : 1;
+}
+
+async function cmdDiscover(args: string[]): Promise<number> {
+  const { values } = parse(args, { test: { type: "boolean", default: false } });
+  const cfg = loadConfig();
+  if (!values.test) {
+    print(await discover(cfg, {}));
+    return 0;
+  }
+  // Typed by the person whose machines these are, so every candidate is tested.
+  const found = await candidates();
+  const listed = new Set(cfg.hosts.map((host) => host.host));
+  const hosts = found.hosts
+    .filter((host) => !host.skip && ![host.host, ...host.aliases].some((name) => listed.has(name)))
+    .map((host) => host.host);
+  const storage = found.stores
+    .filter((store) => !cfg.stores.some((entry) => entry.target === store.target))
+    .map((store) => store.target);
+  if (hosts.length + storage.length === 0) {
+    print("nothing new to test: every host and storage found is already in the config");
+    return 0;
+  }
+  print(
+    await discover(cfg, { hosts, storage, prober: new SshProber(), stores: new StorageProber() }),
+  );
+  return 0;
 }
 
 function cmdConfig(args: string[]): number {
@@ -181,6 +219,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         return 0;
       case "probe":
         return await cmdProbe(rest);
+      case "discover":
+        return await cmdDiscover(rest);
       case "config":
         return cmdConfig(rest);
       case "install":

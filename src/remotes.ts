@@ -12,11 +12,12 @@
 import { type Config, OS_KINDS, type RemoteHost, SSH_HOST_RE } from "./config.ts";
 import { parseNvidiaCsv } from "./gpu.ts";
 import type { RemoteRow } from "./history.ts";
-import { type Gpu, newRemote, type Remote } from "./model.ts";
+import { type Disk, type Gpu, newRemote, type Remote } from "./model.ts";
 import probePs1 from "./probes/probe.ps1" with { type: "text" };
 import probeSh from "./probes/probe.sh" with { type: "text" };
 import { type Runner, type RunResult, run } from "./proc.ts";
 import { remoteLine } from "./render.ts";
+import type { Freshness } from "./snapshot.ts";
 import { cleanCpuName } from "./specs.ts";
 import { stamp } from "./timeinfo.ts";
 
@@ -70,12 +71,29 @@ export function sshCommand(
 export interface ProbeFacts {
   values: Record<string, string>;
   gpus: Gpu[];
+  disks: Disk[];
+}
+
+/** `mount|total|used|available` in KiB, as both probe scripts print it. */
+export function parseDiskLine(value: string): Disk | undefined {
+  const cells = value.split("|");
+  const [total, used, available] = cells.slice(-3).map(Number);
+  const mount = cells.slice(0, -3).join("|").trim();
+  if (!mount || !(total! > 0) || !(used! >= 0) || !(available! >= 0)) return undefined;
+  const reachable = used! + available!;
+  return {
+    mount,
+    total_gb: total! / KIB_PER_GIB,
+    used_pct: reachable > 0 ? Math.round((100 * used!) / reachable) : 0,
+    free_gb: available! / KIB_PER_GIB,
+  };
 }
 
 /** Parse key=value lines. Undefined means the probe never ran to its start marker. */
 export function parseProbe(text: string): ProbeFacts | undefined {
   const values: Record<string, string> = {};
   const gpuLines: string[] = [];
+  const disks: Disk[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     const at = line.indexOf("=");
@@ -83,10 +101,13 @@ export function parseProbe(text: string): ProbeFacts | undefined {
     const key = line.slice(0, at);
     const value = line.slice(at + 1);
     if (key === "gpu") gpuLines.push(value);
-    else if (value.trim()) values[key] = value.trim();
+    else if (key === "disk") {
+      const disk = parseDiskLine(value);
+      if (disk) disks.push(disk);
+    } else if (value.trim()) values[key] = value.trim();
   }
   if (values.construkt_probe !== "1") return undefined;
-  return { values, gpus: parseNvidiaCsv(gpuLines.join("\n")) };
+  return { values, gpus: parseNvidiaCsv(gpuLines.join("\n")), disks };
 }
 
 function number(value: string | undefined): number | undefined {
@@ -138,6 +159,8 @@ export function remoteFromFacts(base: Remote, facts: ProbeFacts, elapsedS: numbe
     remote.load_pct = Math.round((100 * load1) / remote.threads);
   }
   remote.gpus = facts.gpus;
+  remote.disks = facts.disks;
+  if (values.hostname) remote.hostname = values.hostname.split(".")[0];
   return remote;
 }
 
@@ -154,7 +177,8 @@ function fromPayload(payload: string): Remote {
     throw new Error("not a stored remote");
   }
   const gpus = Array.isArray(data.gpus) ? data.gpus.map((gpu) => strip(gpu) as unknown as Gpu) : [];
-  return { ...newRemote(data.name, data.host), ...(data as Partial<Remote>), gpus };
+  const disks = Array.isArray(data.disks) ? (data.disks as Disk[]) : [];
+  return { ...newRemote(data.name, data.host), ...(data as Partial<Remote>), gpus, disks };
 }
 
 interface CacheEntry {
@@ -236,9 +260,12 @@ export class SshProber {
 
   // ----------------------------------------------------- configured hosts
 
-  async probe(host: RemoteHost, cfg: Config, now: Date): Promise<Remote> {
+  /** `fresh` asks the host now even when an answer from the last minute is kept. */
+  async probe(host: RemoteHost, cfg: Config, now: Date, options: Freshness = {}): Promise<Remote> {
     const key = `${host.via}:${host.host}:${host.os}`;
-    const cached = this.#cached(host.name, key, cfg.remotes_cache_s, now);
+    const cached = options.fresh
+      ? undefined
+      : this.#cached(host.name, key, cfg.remotes_cache_s, now);
     if (cached) return { ...cached, notes: host.notes };
 
     const base = newRemote(host.name, host.host, { via: host.via, notes: host.notes });
@@ -278,8 +305,8 @@ export class SshProber {
     return { ...entry.remote, age_s: Math.floor(age) };
   }
 
-  probeAll(cfg: Config, now: Date): Promise<Remote[]> {
-    return mapLimited(cfg.hosts, MAX_PARALLEL, (host) => this.probe(host, cfg, now));
+  probeAll(cfg: Config, now: Date, options: Freshness = {}): Promise<Remote[]> {
+    return mapLimited(cfg.hosts, MAX_PARALLEL, (host) => this.probe(host, cfg, now, options));
   }
 }
 

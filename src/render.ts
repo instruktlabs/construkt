@@ -1,12 +1,12 @@
 /** Turn a Snapshot into the short labeled text an agent reads, or into JSON. */
 
-import type { Env, Gpu, History, Remote, Snapshot, User } from "./model.ts";
+import type { Disk, Env, Gpu, History, Remote, Snapshot, Storage, User } from "./model.ts";
 import { toPlain } from "./model.ts";
 import { formatStamp } from "./timeinfo.ts";
 
 export const SETUP_LINE =
-  "setup: not configured yet - config_get, probe_host and config_set can set the " +
-  "machine name, user notes and remote hosts";
+  "setup: not configured yet - discover finds this user's other machines and storage, " +
+  "and config_set writes what they approve";
 
 // ------------------------------------------------------------------- helpers
 
@@ -69,6 +69,23 @@ function gpuBrief(gpu: Gpu): string {
   return at < 0 ? line : `${line.slice(0, at)} (${line.slice(at + 3)})`;
 }
 
+/** One disk inside a one-line host summary: '/ 473 GB, 72% used'. */
+function diskBrief(disk: Disk): string {
+  return `${disk.mount} ${fmtSize(disk.total_gb)}, ${disk.used_pct}% used`;
+}
+
+/** One disk on its own line: 'C: - NVMe SSD, 930 GB, 362 GB free (61% used)'. */
+function diskDetail(disk: Disk): string {
+  const kind = disk.kind ? `${disk.kind}, ` : "";
+  const free = known(disk.free_gb) ? `, ${fmtSize(disk.free_gb)} free` : "";
+  return `${disk.mount} - ${kind}${fmtSize(disk.total_gb)}${free} (${disk.used_pct}% used)`;
+}
+
+function disksDetail(disks: Disk[], indent: string): string[] {
+  if (disks.length === 0) return [];
+  return [`${indent}disks:`, ...disks.map((disk) => `${indent}  ${diskDetail(disk)}`)];
+}
+
 // ------------------------------------------------------------------ sections
 
 function timeBlock(snap: Snapshot): string[] {
@@ -77,7 +94,7 @@ function timeBlock(snap: Snapshot): string[] {
   return [`orient - ${t.weekday} ${t.date} ${t.time}${zone} (${t.utc_offset})`];
 }
 
-function envBlock(env: Env): string[] {
+function envBlock(env: Env, detail = false): string[] {
   const lines = [`env: ${env.name} (this machine)`];
   const osParts = [env.os, env.arch].filter(Boolean);
   if (osParts.length > 0) lines.push(`  os: ${osParts.join(", ")}`);
@@ -104,9 +121,13 @@ function envBlock(env: Env): string[] {
   for (const gpu of env.gpus) lines.push(`  gpu: ${gpuLine(gpu)}`);
   if (env.gpus.length === 0 && env.gpu_note) lines.push(`  gpu: ${env.gpu_note}`);
 
-  if (env.disks.length > 0) {
+  if (detail) {
+    lines.push(...disksDetail(env.disks, "  "));
+  } else if (env.disks.length > 0) {
     const parts = env.disks.map(
-      (disk) => `${disk.mount} ${fmtSize(disk.total_gb)} - ${disk.used_pct}% used`,
+      (disk) =>
+        `${disk.mount} ${fmtSize(disk.total_gb)} - ${disk.used_pct}% used` +
+        (disk.kind ? ` (${disk.kind})` : ""),
     );
     lines.push(`  disk: ${parts.join(" | ")}`);
   }
@@ -126,6 +147,8 @@ function remoteBlock(remote: Remote, zone: string): string[] {
     facts.push(...(remote.gpus ?? []).map(gpuBrief));
     if (facts.length > 0) line += ` - ${facts.join(", ")}`;
     if (known(remote.load_pct)) line += ` - load ${remote.load_pct}%`;
+    const disks = (remote.disks ?? []).slice(0, 3).map(diskBrief);
+    if (disks.length > 0) line += ` - disk ${disks.join(" | ")}`;
   } else {
     line = `  ${remote.name} - unreachable (${how}, ${remote.error || "no answer"})`;
     if (remote.last_seen) line += ` - last seen ${formatStamp(remote.last_seen, zone)}`;
@@ -134,13 +157,87 @@ function remoteBlock(remote: Remote, zone: string): string[] {
   return [line, ...notes(remote.notes, "    ")];
 }
 
+/** A reachable host as a block of its own lines; an unreachable one stays one line. */
+function remoteDetail(remote: Remote, zone: string): string[] {
+  if (!remote.up) return remoteBlock(remote, zone);
+  let head = `  ${remote.name} - up (${remote.via} ${remote.host}`;
+  if (known(remote.latency_ms)) head += `, ${remote.latency_ms} ms`;
+  head += ")";
+  if (known(remote.age_s)) head += ` - checked ${fmtDuration(remote.age_s)} ago`;
+  const lines = [head];
+  if (remote.hostname) lines.push(`    hostname: ${remote.hostname}`);
+  if (remote.os) lines.push(`    os: ${remote.os}`);
+  const cpu = [remote.cpu, remote.threads ? `${remote.threads} threads` : undefined]
+    .filter(Boolean)
+    .join(", ");
+  const load = known(remote.load_pct) ? `load ${remote.load_pct}%` : "";
+  if (cpu || load) lines.push(`    cpu: ${[cpu, load].filter(Boolean).join(" - ")}`);
+  if (known(remote.ram_total_gb)) lines.push(`    ram: ${fmtSize(remote.ram_total_gb)}`);
+  for (const gpu of remote.gpus ?? []) lines.push(`    gpu: ${gpuLine(gpu)}`);
+  lines.push(...disksDetail(remote.disks ?? [], "    "));
+  return [...lines, ...notes(remote.notes, "    ")];
+}
+
 /** The one-line summary of a host, as probe_host shows it. */
 export function remoteLine(remote: Remote, zone = "auto"): string {
   return remoteBlock(remote, zone)[0]!.trim();
 }
 
-function remotesBlock(remotes: Remote[], zone: string): string[] {
-  return ["reachable:", ...remotes.flatMap((remote) => remoteBlock(remote, zone))];
+function remotesBlock(remotes: Remote[], zone: string, detail = false): string[] {
+  const block = detail ? remoteDetail : remoteBlock;
+  return ["reachable:", ...remotes.flatMap((remote) => block(remote, zone))];
+}
+
+function storageBlock(storage: Storage, zone: string): string[] {
+  const how = `${storage.via} ${storage.target}`;
+  let line: string;
+  if (storage.up) {
+    line = `  ${storage.name} - up (${how})`;
+    if (known(storage.total_gb)) {
+      line += ` - ${fmtSize(storage.total_gb)}`;
+      if (known(storage.used_pct)) line += `, ${storage.used_pct}% used`;
+    } else if (known(storage.used_gb)) {
+      line += ` - ${fmtSize(storage.used_gb)} used, no quota reported`;
+    } else {
+      line += " - size not reported";
+    }
+  } else {
+    line = `  ${storage.name} - unreachable (${how}, ${storage.error || "no answer"})`;
+    if (storage.last_seen) line += ` - last seen ${formatStamp(storage.last_seen, zone)}`;
+  }
+  if (known(storage.age_s)) line += ` - checked ${fmtDuration(storage.age_s)} ago`;
+  return [line, ...notes(storage.notes, "    ")];
+}
+
+/** The one-line summary of a storage target, as discover shows it. */
+export function storageLine(storage: Storage, zone = "auto"): string {
+  return storageBlock(storage, zone)[0]!.trim();
+}
+
+/** A storage target with its round trip and every size the provider gave. */
+function storageDetail(storage: Storage, zone: string): string[] {
+  if (!storage.up) return storageBlock(storage, zone);
+  let head = `  ${storage.name} - up (${storage.via} ${storage.target}`;
+  if (known(storage.latency_ms)) head += `, ${storage.latency_ms} ms`;
+  head += ")";
+  if (known(storage.age_s)) head += ` - checked ${fmtDuration(storage.age_s)} ago`;
+  const sizes: string[] = [];
+  if (known(storage.total_gb)) sizes.push(fmtSize(storage.total_gb));
+  if (known(storage.used_gb)) {
+    const pct = known(storage.used_pct) ? ` (${storage.used_pct}%)` : "";
+    sizes.push(`${fmtSize(storage.used_gb)} used${pct}`);
+  }
+  if (known(storage.total_gb) && known(storage.used_gb)) {
+    sizes.push(`${fmtSize(Math.max(0, storage.total_gb - storage.used_gb))} free`);
+  }
+  let size = sizes.length > 0 ? sizes.join(", ") : "not reported";
+  if (!known(storage.total_gb) && known(storage.used_gb)) size += ", no quota reported";
+  return [head, `    size: ${size}`, ...notes(storage.notes, "    ")];
+}
+
+function storagesBlock(storage: Storage[], zone: string, detail = false): string[] {
+  const block = detail ? storageDetail : storageBlock;
+  return ["storage:", ...storage.flatMap((item) => block(item, zone))];
 }
 
 function userBlock(user: User): string[] {
@@ -165,11 +262,22 @@ function historyBlock(history: History, zone: string): string[] {
 
 // -------------------------------------------------------------------- public
 
-export function renderText(snap: Snapshot): string {
+export interface RenderOptions {
+  /** The long form: every disk on its own line with free space, each host as a block. */
+  detail?: boolean;
+}
+
+export function renderText(snap: Snapshot, options: RenderOptions = {}): string {
+  const detail = options.detail === true;
   const blocks: string[][] = [];
   if (snap.time) blocks.push(timeBlock(snap));
-  if (snap.env) blocks.push(envBlock(snap.env));
-  if (snap.remotes && snap.remotes.length > 0) blocks.push(remotesBlock(snap.remotes, snap.tz));
+  if (snap.env) blocks.push(envBlock(snap.env, detail));
+  if (snap.remotes && snap.remotes.length > 0) {
+    blocks.push(remotesBlock(snap.remotes, snap.tz, detail));
+  }
+  if (snap.storage && snap.storage.length > 0) {
+    blocks.push(storagesBlock(snap.storage, snap.tz, detail));
+  }
   if (snap.user && (snap.user.name || snap.user.notes)) blocks.push(userBlock(snap.user));
   if (snap.history) blocks.push(historyBlock(snap.history, snap.tz));
   const tail = snap.notes.map((note) => `note: ${note}`);

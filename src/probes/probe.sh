@@ -33,4 +33,6 @@ fi
 if command -v nvidia-smi >/dev/null 2>&1; then
   nvidia-smi --query-gpu=name,memory.total,memory.used,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | sed 's/^/gpu=/'
 fi
+# Real filesystems, one line per device: mount|total|used|available, in KiB.
+df -Pk 2>/dev/null | awk 'NR > 1 && $1 ~ /^\// && !seen[$1]++ && $6 !~ /^\/(boot|snap|run|dev|sys|proc|System|private|var\/lib\/docker)(\/|$)/ {print "disk=" $6 "|" $2 "|" $3 "|" $4}' | head -n 6
 echo construkt_probe_end=1

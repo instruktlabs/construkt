@@ -12,13 +12,17 @@ env: forge (this machine)
   cpu: AMD Ryzen 9 7950X, 16 cores / 32 threads - load 12%
   ram: 64 GB - 21 GB used (33%)
   gpu: NVIDIA RTX 4090 24 GB - util 3%, vram 1.2 / 24 GB
-  disk: / 1.8 TB - 62% used | /data 4 TB - 41% used
+  disk: / 1.8 TB - 62% used (NVMe SSD) | /data 4 TB - 41% used (HDD)
   uptime: 6d 4h
   notes: Primary workstation. Run GPU jobs here.
 
 reachable:
-  mini - up (ssh mini, 38 ms) - macOS 15, Apple M4 Pro, 48 GB - load 5%
+  mini - up (ssh mini, 38 ms) - macOS 15, Apple M4 Pro, 48 GB - load 5% - disk / 460 GB, 71% used
   rack1 - unreachable (ssh rack1, timeout 2s) - last seen 2026-11-27 22:10 EST
+
+storage:
+  gdrive - up (rclone gdrive:) - 5 TB, 5% used - checked 40m ago
+    notes: Archive.
 
 user: Matthew
   notes: <free text from config>
@@ -44,8 +48,8 @@ function specSnapshot(): Snapshot {
       ram_used_gb: 21.1,
       gpus: [{ name: "NVIDIA RTX 4090", vram_total_gb: 24, vram_used_gb: 1.2, util_pct: 3 }],
       disks: [
-        { mount: "/", total_gb: 1843.2, used_pct: 62 },
-        { mount: "/data", total_gb: 4096, used_pct: 41 },
+        { mount: "/", total_gb: 1843.2, used_pct: 62, kind: "NVMe SSD" },
+        { mount: "/data", total_gb: 4096, used_pct: 41, kind: "HDD" },
       ],
       uptime_s: 6 * 86400 + 4 * 3600 + 120,
       notes: "Primary workstation. Run GPU jobs here.",
@@ -58,12 +62,26 @@ function specSnapshot(): Snapshot {
         cpu: "Apple M4 Pro",
         ram_total_gb: 48,
         load_pct: 5,
+        disks: [{ mount: "/", total_gb: 460, used_pct: 71 }],
       }),
       newRemote("rack1", "rack1", {
         up: false,
         error: "timeout 2s",
         last_seen: "2026-11-28T03:10:00+00:00",
       }),
+    ],
+    storage: [
+      {
+        name: "gdrive",
+        target: "gdrive:",
+        via: "rclone",
+        up: true,
+        total_gb: 5120,
+        used_gb: 240,
+        used_pct: 5,
+        age_s: 2400,
+        notes: "Archive.",
+      },
     ],
     user: { name: "Matthew", notes: "<free text from config>" },
     history: {
@@ -99,11 +117,36 @@ test("json carries the same fields and no nulls", () => {
     up: false,
     error: "timeout 2s",
     gpus: [],
+    disks: [],
     notes: "",
     last_seen: "2026-11-28T03:10:00+00:00",
   });
   expect(data).not.toHaveProperty("tz");
   expect(text).not.toContain("null");
+});
+
+test("detail puts each disk on its own line, with free space where it was measured", () => {
+  const box = env({
+    name: "box",
+    disks: [
+      { mount: "C:", total_gb: 930, used_pct: 61, free_gb: 362, kind: "NVMe SSD" },
+      { mount: "D:", total_gb: 1863, used_pct: 82 },
+    ],
+    notes: "Desktop.",
+  });
+  expect(renderText(snap({ env: box }), { detail: true })).toBe(
+    [
+      "env: box (this machine)",
+      "  disks:",
+      "    C: - NVMe SSD, 930 GB, 362 GB free (61% used)",
+      "    D: - 1.8 TB (82% used)",
+      "  notes: Desktop.",
+    ].join("\n"),
+  );
+  // The short form is unchanged by the new field.
+  expect(renderText(snap({ env: box }))).toContain(
+    "  disk: C: 930 GB - 61% used (NVMe SSD) | D: 1.8 TB - 82% used",
+  );
 });
 
 test("unmeasured fields are left out, not guessed", () => {
@@ -123,7 +166,7 @@ test("unconfigured snapshot says setup is available", () => {
   const text = renderText(
     snap({ env: env({ name: "box" }), user: { name: "", notes: "" }, configured: false }),
   );
-  expect(text.endsWith("remote hosts")).toBe(true);
+  expect(text.endsWith("config_set writes what they approve")).toBe(true);
   expect(text).toContain("setup: not configured yet");
   expect(text).not.toContain("user:");
 });

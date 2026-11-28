@@ -23,9 +23,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { homeDir } from "./config.ts";
 import { which as findOnPath, ok, type Runner, run } from "./proc.ts";
 import { NAME, SKILL, skillText } from "./server.ts";
 
@@ -80,7 +80,7 @@ function isDirectory(path: string): boolean {
 }
 
 function expandHome(path: string): string {
-  return path === "~" || /^~[\\/]/.test(path) ? join(os.homedir(), path.slice(1)) : path;
+  return path === "~" || /^~[\\/]/.test(path) ? join(homeDir(), path.slice(1)) : path;
 }
 
 /** The bundle a local source points at, or undefined when the source is a package spec. */
@@ -265,7 +265,7 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
   if (scope !== "user" && scope !== "project") {
     throw new InstallError('scope must be "user" or "project"');
   }
-  const home = options.home ?? os.homedir();
+  const home = options.home ?? homeDir();
   const cwd = options.cwd ?? process.cwd();
   const user = scope === "user";
   const base = user ? home : cwd;

@@ -23,7 +23,7 @@ import {
   ORIENT_PROMPT,
   type ServerParts,
 } from "../src/server.ts";
-import { fakeSystem, result } from "./helpers.ts";
+import { env, fakeSystem, result } from "./helpers.ts";
 
 const ERAS = ["legacy", "auto"] as const;
 type Era = (typeof ERAS)[number];
@@ -106,8 +106,34 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(orient.annotations?.readOnlyHint).toBe(true);
     expect(orient._meta?.["anthropic/alwaysLoad"]).toBe(true);
     expect(orient.outputSchema).toBeUndefined();
-    expect(Object.keys(orient.inputSchema.properties ?? {}).sort()).toEqual(["format", "sections"]);
+    expect(Object.keys(orient.inputSchema.properties ?? {}).sort()).toEqual([
+      "detail",
+      "format",
+      "fresh",
+      "sections",
+    ]);
     expect(orient.inputSchema.required ?? []).toEqual([]);
+  });
+
+  test("orient passes fresh to the probers and detail to the text", async () => {
+    const asked: unknown[] = [];
+    const prober = Object.assign(new SshProber(fakeSsh), {
+      probeAll: async (_cfg: unknown, _now: unknown, options?: { fresh?: boolean }) => {
+        asked.push(options?.fresh);
+        return [];
+      },
+    });
+    const disks = [{ mount: "/", total_gb: 100, used_pct: 50, free_gb: 50 }];
+    const system = { env: async () => env({ name: "box", disks }) };
+    const client = await connect(mode, { prober, system });
+    await call(client, "config_set", { changes: { "remotes.host.mini": { host: "mini" } } });
+    await call(client, "orient", { sections: ["remotes"] });
+    await call(client, "orient", { sections: ["remotes"], fresh: true });
+    expect(asked).toEqual([false, true]);
+    const brief = (await call(client, "orient", { sections: ["env"] })).text;
+    const long = (await call(client, "orient", { sections: ["env"], detail: true })).text;
+    expect(brief).toBe("env: box (this machine)\n  disk: / 100 GB - 50% used");
+    expect(long).toBe("env: box (this machine)\n  disks:\n    / - 100 GB, 50 GB free (50% used)");
   });
 
   test("orient returns plain text only", async () => {
@@ -136,22 +162,84 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(calls).toEqual([[["time"], "text", "test-harness"]]);
   });
 
-  test("all four tools are text only and only config_set writes", async () => {
+  test("all five tools are text only and only config_set writes", async () => {
     const client = await connect(mode);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
       "orient",
+      "discover",
       "config_get",
       "config_set",
       "probe_host",
     ]);
     expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
-    expect(tools.map((tool) => tool.annotations?.readOnlyHint)).toEqual([true, true, false, true]);
+    expect(tools.map((tool) => tool.annotations?.readOnlyHint)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      true,
+    ]);
     expect(tools.every((tool) => (tool.description ?? "").length < 4096)).toBe(true);
-    const configSet = tools[2]!;
+    expect(INSTRUCTIONS.length).toBeLessThan(512);
+    const configSet = tools[3]!;
     expect(configSet.annotations?.destructiveHint).toBe(false);
     expect(configSet.annotations?.idempotentHint).toBe(true);
-    expect(tools[3]!.annotations?.openWorldHint).toBe(true);
+    expect(tools[1]!.annotations?.openWorldHint).toBe(true);
+    expect(tools[4]!.annotations?.openWorldHint).toBe(true);
+  });
+
+  test("discover finds candidates, tests the named ones and proposes one change", async () => {
+    // What the setup skill does: look, test, and hand the user one thing to agree to.
+    const sshConfig =
+      "Host mini studio\n  HostName 10.0.0.9\nHost rack1\nHost github.com\n  User git\n";
+    const sources = {
+      home: "/home/u",
+      read: (path: string) =>
+        path.replace(/\\/g, "/").endsWith(".ssh/config") ? sshConfig : undefined,
+      runner: (async (argv) =>
+        argv[0] === "rclone"
+          ? result({ out: "gdrive: drive\n" })
+          : result({ missing: true })) as Runner,
+    };
+    const storage = {
+      probeAll: async () => [],
+      detect: async (target: string) => ({
+        name: "gdrive",
+        target,
+        via: "rclone",
+        up: true,
+        total_gb: 5120,
+        used_pct: 5,
+        notes: "",
+      }),
+    };
+    const client = await connect(mode, { prober: new SshProber(fakeSsh), storage, sources });
+    const say = async (args?: Record<string, unknown>) =>
+      (await call(client, "discover", args)).text;
+
+    const listed = await say();
+    expect(listed).toContain("  mini -> 10.0.0.9 (also: studio)");
+    expect(listed).toContain("  github.com - left out: a git host");
+    expect(listed).toContain("  gdrive: (drive)");
+    expect(listed).toContain("nothing was contacted");
+
+    const tested = await say({ hosts: ["mini", "rack1"], storage: ["gdrive:"] });
+    expect(tested).toContain("  mini - up (ssh mini, 38 ms) - macOS 15.1");
+    expect(tested).toContain("  rack1 - unreachable");
+    expect(tested).toContain("  gdrive - up (rclone gdrive:) - 5 TB, 5% used");
+    const proposal = /config_set with changes (\{.*\})$/m.exec(tested)![1]!;
+    expect(JSON.parse(proposal)).toEqual({
+      "remotes.host.mini": { host: "mini", os: "posix" },
+      "storage.remote.gdrive": { target: "gdrive:" },
+    });
+    expect(tested).toContain("not added: rack1 (");
+
+    // The proposal is exactly what config_set accepts, and nothing was written before it.
+    expect((await call(client, "config_get")).text).toContain("no config file yet");
+    const written = (await call(client, "config_set", { changes: JSON.parse(proposal) })).text;
+    expect(written).toContain("remotes.host.mini: added");
+    expect(written).toContain("storage.remote.gdrive: added");
   });
 
   test("setup flow through the tools alone", async () => {

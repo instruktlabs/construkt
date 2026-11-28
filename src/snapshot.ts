@@ -1,13 +1,30 @@
 /** Assemble a Snapshot, and the one `orient()` call the CLI and the server share. */
 
 import { type Config, load as loadConfig } from "./config.ts";
-import { type History, type Remote, SECTIONS, type Section, type Snapshot } from "./model.ts";
+import {
+  type History,
+  type Remote,
+  SECTIONS,
+  type Section,
+  type Snapshot,
+  type Storage,
+} from "./model.ts";
 import { renderJson, renderText } from "./render.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { nowInfo } from "./timeinfo.ts";
 
+/** `fresh` means: ask now, do not answer from what was measured earlier. */
+export interface Freshness {
+  fresh?: boolean;
+}
+
 export interface Prober {
-  probeAll(cfg: Config, now: Date): Promise<Remote[]>;
+  probeAll(cfg: Config, now: Date, options?: Freshness): Promise<Remote[]>;
+}
+
+/** Anything that can report on the storage targets in the config. */
+export interface StorageChecker {
+  probeAll(cfg: Config, now: Date, options?: Freshness): Promise<Storage[]>;
 }
 
 export interface CallLog {
@@ -25,12 +42,17 @@ export interface SnapshotOptions {
   system?: System;
   now?: Date;
   prober?: Prober;
+  storage?: StorageChecker;
   store?: CallLog;
+  /** Re-measure hosts and storage instead of using kept answers. */
+  fresh?: boolean;
 }
 
 export interface OrientOptions extends SnapshotOptions {
   client?: string;
   cfg?: Config;
+  /** The long text form: one line per disk with free space, one block per host. */
+  detail?: boolean;
   /** Set false to leave this call out of the invocation log. */
   record?: boolean;
 }
@@ -68,6 +90,7 @@ export async function snapshot(
     time: undefined,
     env: undefined,
     remotes: undefined,
+    storage: undefined,
     user: undefined,
     history: undefined,
     configured: cfg.exists,
@@ -83,10 +106,19 @@ export async function snapshot(
   if (chosen.includes("time")) snap.time = nowInfo(cfg.timezone, now);
 
   // Remote probes wait on the network, so they run while the local machine is measured.
+  const freshness = { fresh: options.fresh === true };
   const pending =
     chosen.includes("remotes") && cfg.hosts.length > 0 && options.prober
-      ? options.prober.probeAll(cfg, now).then(
+      ? options.prober.probeAll(cfg, now, freshness).then(
           (remotes) => ({ remotes }),
+          (error: unknown) => ({ error }),
+        )
+      : undefined;
+
+  const pendingStorage =
+    chosen.includes("storage") && cfg.stores.length > 0 && options.storage
+      ? options.storage.probeAll(cfg, now, freshness).then(
+          (storage) => ({ storage }),
           (error: unknown) => ({ error }),
         )
       : undefined;
@@ -106,6 +138,11 @@ export async function snapshot(
     const result = await pending;
     if ("remotes" in result) snap.remotes = result.remotes;
     else snap.notes.push(`remotes: probe failed (${reason(result.error)})`);
+  }
+  if (pendingStorage) {
+    const result = await pendingStorage;
+    if ("storage" in result) snap.storage = result.storage;
+    else snap.notes.push(`storage: check failed (${reason(result.error)})`);
   }
   return snap;
 }
@@ -128,5 +165,5 @@ export async function orient(
       // A full disk or a locked file is not the agent's problem.
     }
   }
-  return format === "json" ? renderJson(snap) : renderText(snap);
+  return format === "json" ? renderJson(snap) : renderText(snap, { detail: options.detail });
 }

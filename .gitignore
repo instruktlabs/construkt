@@ -3,6 +3,8 @@ dist/
 *.tgz
 .claude/
 *.bak
+# evidence from blind trials (docs/blind-trials.md)
+.trials/
 # left over from the Python implementation
 .venv/
 __pycache__/

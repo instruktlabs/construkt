@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import os, { tmpdir } from "node:os";
+import { join } from "node:path";
+import { configPath, homeDir } from "../src/config.ts";
 import { parseNvidiaCsv, queryGpus } from "../src/gpu.ts";
 import { disks, mountsFromProc } from "../src/load.ts";
 import { which } from "../src/proc.ts";
@@ -9,6 +12,24 @@ import { LocalSystem } from "../src/system.ts";
 import { formatStamp, nowInfo, pickZoneLabel, stamp, zoneNames } from "../src/timeinfo.ts";
 import { VERSION } from "../src/version.ts";
 import { cfg, fakeSystem, NOW, result } from "./helpers.ts";
+
+test("the home directory follows the environment, even when it changes in this process", () => {
+  // Bun keeps the HOME it started with on Linux and macOS, where Node follows a
+  // change; a trial driver that relocates a home relies on the change being seen.
+  const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const saved = process.env[key];
+  const elsewhere = join(tmpdir(), "construkt-home-elsewhere");
+  try {
+    process.env[key] = elsewhere;
+    expect(homeDir()).toBe(elsewhere);
+    if (process.platform === "darwin") expect(configPath().startsWith(elsewhere)).toBe(true);
+    delete process.env[key];
+    expect(homeDir()).toBe(os.homedir());
+  } finally {
+    if (saved === undefined) delete process.env[key];
+    else process.env[key] = saved;
+  }
+});
 
 test("the version constant matches package.json", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -206,6 +227,7 @@ test("sections keep fixed order and ignore unknown names", () => {
     "time",
     "env",
     "remotes",
+    "storage",
     "user",
     "history",
   ]);

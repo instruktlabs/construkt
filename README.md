@@ -1,7 +1,8 @@
 # construkt
 
 An MCP server that tells an agent where it is running: which machine, how loaded
-it is, which other machines it can reach, who it works for, and what time it is.
+it is, which other machines and storage it can reach, who it works for, and what
+time it is.
 
 One tool call, `orient`, returns that snapshot in the same shape in every harness.
 
@@ -13,13 +14,17 @@ env: forge (this machine)
   cpu: AMD Ryzen 9 7950X, 16 cores / 32 threads - load 12%
   ram: 64 GB - 21 GB used (33%)
   gpu: NVIDIA RTX 4090 24 GB - util 3%, vram 1.2 / 24 GB
-  disk: / 1.8 TB - 62% used | /data 4 TB - 41% used
+  disk: / 1.8 TB - 62% used (NVMe SSD) | /data 4 TB - 41% used (HDD)
   uptime: 6d 4h
   notes: Primary workstation. Run GPU jobs here.
 
 reachable:
-  mini - up (ssh mini, 38 ms) - macOS 15, Apple M4 Pro, 48 GB - load 5%
+  mini - up (ssh mini, 38 ms) - macOS 15, Apple M4 Pro, 48 GB - load 5% - disk / 460 GB, 71% used
   rack1 - unreachable (ssh rack1, timeout 2s) - last seen 2026-11-27 22:10 EST
+
+storage:
+  gdrive - up (rclone gdrive:) - 5 TB, 5% used - checked 40m ago
+    notes: Archive.
 
 user: Matthew
   notes: Prefers uv for Python.
@@ -42,7 +47,9 @@ to touch metal.
 
 Status: in development and not yet on npm. Until it is, install from a checkout
 with `--from` (below). [docs/harness-matrix.md](docs/harness-matrix.md) records
-what has been verified in each harness.
+what has been verified in each harness, and
+[docs/blind-trials.md](docs/blind-trials.md) describes how it is tested with
+agents that are told nothing about it.
 
 ## Requirements
 
@@ -59,15 +66,40 @@ The protocol is handled by the official MCP TypeScript SDK
 
 | Tool | What it does | Changes state |
 |---|---|---|
-| `orient` | Returns the snapshot. `sections` narrows it; `format="json"` returns JSON text. | Appends one log row |
+| `orient` | Returns the snapshot. `sections` narrows it; `format="json"` returns JSON text; `fresh` re-checks hosts and storage now instead of using kept answers; `detail` gives every disk its own line with free space, and each host and storage target all its figures. | Appends one log row |
+| `discover` | With no arguments, lists the machines and cloud storage this user already has set up, from their ssh config, Tailscale and rclone, contacting nothing. With `hosts` or `storage`, tests those and returns the one change that adds everything that answered. | No |
 | `config_get` | Shows the config file, its path and the keys that can be set. | No |
 | `config_set` | Validates a set of changes and writes them. | Yes |
-| `probe_host` | Tests whether a host is reachable over ssh before it is added. | No |
+| `probe_host` | Tests whether one host is reachable over ssh before it is added. | No |
+
+What a call costs depends on the section. The machine's own figures are measured
+every call (about 0.25 s). Each reachable host and storage target costs a network
+round trip, so its answer is kept (a minute for hosts, an hour for storage) and
+printed with its age, `checked 40m ago`. An agent about to act on one of those
+figures, such as before copying 200 GB to a drive, passes `fresh` to pay for a new
+one; `sections` leaves out what it does not need at all.
 
 Every result is plain text. A value that cannot be measured is left out with a
 reason; nothing is guessed. The zone abbreviation in the first line (`EST`) is
 printed where the runtime knows an English one; elsewhere only the UTC offset
 is shown.
+
+## Setting it up
+
+The server works unconfigured: it measures the machine it is on. What it cannot
+know by itself is which other machines and storage are yours, and what you want
+agents to know about you. An agent fills that in, and you approve it:
+
+1. It calls `orient`, then `discover`, which lists what your ssh config,
+   Tailscale and rclone already name. Nothing is contacted at this point.
+2. It tests the ones that are plainly yours, in one call, and drafts the whole
+   config: a name and a note for this machine, an entry for each machine and
+   storage target that answered.
+3. It shows you that proposal and asks once. Nothing is written before you agree,
+   and the harness asks again when `config_set` runs.
+
+Ask any agent to "set up construkt", or use the `construkt-setup` skill. To see
+what it would find without an agent: `construkt discover`.
 
 ## Install into a harness
 
@@ -101,6 +133,8 @@ skills folder and is also served over MCP.
 
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot
+                 [--fresh] [--detail]      re-check now; the long form
+construkt discover [--test]                list machines and storage to add; --test tries them
 construkt probe <host>                     test a host over ssh
 construkt config show | path | set k=v     read or edit the config
 construkt serve                            run the MCP server over stdio
@@ -136,6 +170,15 @@ host = "mini"                  # ssh alias, hostname or user@host
 os = "posix"                   # posix | windows
 notes = "Mac mini, always on."
 
+[storage]
+timeout_s = 5
+cache_s = 3600                 # a quota changes slowly and costs a round trip to ask
+
+[[storage.remote]]
+name = "gdrive"
+target = "gdrive:"             # an rclone remote, with an optional path
+notes = "Archive."
+
 [history]
 keep = 200                     # rows retained
 show = 2                       # rows printed by orient
@@ -144,11 +187,26 @@ show = 2                       # rows printed by orient
 lock = false                   # true disables config_set
 ```
 
-- **Remotes are opt-in.** construkt never scans a network. It contacts only the
-  hosts listed here, plus the one host passed to `probe_host`.
+- **Remotes and storage are opt-in.** construkt never scans a network. It
+  contacts only what is listed here, plus what an agent passes to `probe_host` or
+  `discover` to test. The candidates `discover` lists come from three places
+  only: your `~/.ssh/config` (and the files it includes), `tailscale status` and
+  `rclone listremotes`.
 - **Nothing is installed on a remote.** One ssh call in batch mode runs a small
-  built-in probe. ssh uses your existing keys, agent and ssh config, and never
-  prompts.
+  built-in probe, which also reports the host's disks. ssh uses your existing
+  keys, agent and ssh config, and never prompts.
+- **Disks say what they are** where the platform tells: `NVMe SSD`, `SATA SSD`,
+  `HDD`, `USB HDD`, `SD card`, `network`. Local free space is one system call per
+  mount, under a millisecond. On Windows the kind takes a PowerShell query of a
+  second or two, so it is asked in the background, kept in `specs.json`, and
+  shows from the next call after a drive is attached.
+- **Cloud storage goes through [rclone](https://rclone.org)**, which already
+  holds the sign-in. `rclone about` takes about half a second when the provider
+  answers, and providers refuse some requests as rate-limited, so the answer is
+  kept for an hour; the server hands back the kept answer at once and renews it
+  behind the call. A provider with no quota, such as an object store, shows only
+  what is used, or `reports no quota`. A folder that a sync client keeps on a local disk
+  reports that disk, not the cloud quota.
 - **No credentials** belong in this file.
 - **Agent edits are gated.** `config_set` is not marked read-only, so harnesses
   ask before it runs. `lock = true` turns it off, and only a hand edit can change
@@ -161,6 +219,7 @@ bun install
 bun run check        # types, lint, build, tests
 bun run build        # writes dist/construkt.mjs
 bun test tests/render.test.ts
+bun run trial -- --help   # blind trials; a dry run unless told otherwise
 ```
 
 The sources use only `node:` APIs, so the same file runs on Node and on Bun. The

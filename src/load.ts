@@ -2,6 +2,7 @@
 
 import { readdir, readFile, stat, statfs } from "node:fs/promises";
 import os from "node:os";
+import { type MountEntry, NETWORK_FS } from "./drives.ts";
 import type { Disk } from "./model.ts";
 import { ok, type Runner, run } from "./proc.ts";
 
@@ -86,24 +87,36 @@ function unescapeMount(path: string): string {
   );
 }
 
-/** Real mount points from the text of /proc/mounts, one per device. */
-export function mountsFromProc(text: string): string[] {
-  const mounts: string[] = [];
+/** Real mounts from the text of /proc/mounts, one per device, network shares included. */
+export function mountTableFromProc(text: string): MountEntry[] {
+  const entries: MountEntry[] = [];
   const seen = new Set<string>();
   for (const line of text.split("\n")) {
     const [device, rawMount, fstype] = line.split(" ");
     if (!device || !rawMount || !fstype) continue;
     const mount = unescapeMount(rawMount);
-    if (PSEUDO_FS.has(fstype.toLowerCase()) || !device.startsWith("/")) continue;
+    const kind = fstype.toLowerCase();
+    // A share is named host:/path or //host/share, so it is known by its filesystem.
+    if (PSEUDO_FS.has(kind) || !(device.startsWith("/") || NETWORK_FS.has(kind))) continue;
     if (SKIP_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix)) || seen.has(device)) {
       continue;
     }
     seen.add(device);
-    mounts.push(mount);
+    entries.push({ mount, device, fstype: kind });
   }
-  return mounts;
+  return entries;
 }
 
+/** Real mount points from the text of /proc/mounts, one per device. */
+export function mountsFromProc(text: string): string[] {
+  return mountTableFromProc(text).map((entry) => entry.mount);
+}
+
+/** The mounts behind the default disk list, where the platform has a table to read. */
+export async function mountTable(): Promise<MountEntry[]> {
+  if (process.platform !== "linux") return [];
+  return mountTableFromProc(await readFile("/proc/mounts", "utf8").catch(() => ""));
+}
 async function defaultMounts(): Promise<string[]> {
   if (process.platform === "win32") {
     return Array.from({ length: 26 }, (_unused, index) => `${String.fromCharCode(65 + index)}:\\`);
@@ -146,6 +159,7 @@ async function usage(mount: string): Promise<Disk | undefined> {
       mount: label(mount),
       total_gb: (stats.blocks * stats.bsize) / GIB,
       used_pct: reachable > 0 ? Math.round((100 * used) / reachable) : 0,
+      free_gb: (stats.bavail * stats.bsize) / GIB,
     };
   } catch {
     return undefined; // unmounted, denied or no such drive

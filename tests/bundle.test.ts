@@ -175,6 +175,7 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name)).toEqual([
         "orient",
+        "discover",
         "config_get",
         "config_set",
         "probe_host",

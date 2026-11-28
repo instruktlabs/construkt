@@ -9,6 +9,12 @@ official MCP SDK 2.4.0, started with Bun 1.4.2) and gave the same results. The
 third, also 0.2.0, added Codex with a model, Cursor, Antigravity and Cline, the
 three desktop apps, and the first remote host that answered.
 
+Those rounds were run when the server had four tools. It now has five: `discover`
+was added afterwards, along with disk kinds and the storage section, and no
+harness has been re-observed since. The tool counts below are what was seen then.
+[Storage and discovery](#storage-and-discovery) records what has been measured of
+the new parts, from the command line.
+
 ## Summary
 
 | Harness | Version | Registered by | Model run observed | Tools at session start | Server instructions | Result reaches model as | Logged client name |
@@ -184,19 +190,66 @@ Two things to know:
 
 | Output | Characters | Rough tokens |
 |---|---|---|
-| Spec sample (two remotes, user, history) | 711 | about 200 |
-| This machine, unconfigured, with two history rows | 580 | about 165 |
-| Server instructions | 245 | |
-| `orient` description | 313 | |
+| Spec sample (two remotes, one storage target, user, history) | 848 | about 240 |
+| The same sample before disk kinds, remote disks and storage | 711 | about 200 |
+| This machine, unconfigured, with two history rows (measured before `discover`; the setup line is longer now) | 580 | about 165 |
+| Server instructions | 297 | |
+| `orient` description | 326 | |
 
 Token figures are characters divided by 3.5, not a tokenizer count.
+
+## Storage and discovery
+
+Measured on 2026-11-28 on Windows 11 from the command line (Bun 1.4.2), against
+a throwaway config and state file. No harness's model has been observed using
+`discover` yet.
+
+| Step | Time |
+|---|---|
+| Free space on a local mount (`statfs`) | under 1 ms |
+| Windows drive kinds (one PowerShell query, then kept in `specs.json`) | 0.5 to 2.2 s |
+| `construkt orient`, the first call ever on this machine | 2.6 to 2.7 s |
+| `construkt orient` after that, no remotes | 0.36 to 0.40 s |
+| `construkt discover`: 6 ssh entries, 1 rclone remote, Tailscale signed out | 0.35 s |
+| `construkt discover --test`: 6 hosts and 1 storage target, 5 hosts timing out at 5 s | 6.0 s |
+| `orient -s remotes,storage`, one host and one target, nothing kept | 0.7 to 0.8 s |
+| The same within the cache window | 0.11 s |
+
+- **Disk kinds, live:** `C: 930 GB - 61% used (NVMe SSD) | D: 1.8 TB - 82% used (USB HDD)`.
+  On Windows the first call prints no kinds and the second has them: the query
+  runs behind the snapshot. In the server it never delays a call.
+- **Remote disks, live:** the CachyOS host reported `disk / 473 GB, 71% used` in
+  the same ssh call as everything else, with no change in its 0.27 s.
+- **Two ssh names for one machine** are added once: the probe reports the
+  machine's own hostname, and `discover` compares them.
+- **Google Drive through rclone:** `5 TB, 5% used` in about 0.55 s. "Used" is the
+  total minus what is free, so it counts mail and photos held against the same
+  quota; rclone's own `used` figure covers Drive files only.
+- **Rate limits are common.** Of 10 single requests a second apart, 1 was refused,
+  in 0.33 s. With rclone's own retries the result was worse: at 3 low-level
+  retries 3 of 5 calls failed after 1.4 to 2.2 s, and at 10 (its default) 3 of 6
+  were still failing when stopped at 30 s. So rclone is told to ask once, and a
+  refused request is started again in a new process, three times at most.
+- **A synced folder is not cloud storage.** The OneDrive folder on this machine
+  reports the C: drive's figures, not the account's quota.
+
+Not observed yet:
+
+- Tailscale candidates: it is signed out here. The parser is covered by unit tests.
+- Disk kinds on real Linux and macOS hardware: unit tests use a fake `/sys`.
+- A network mount, on any platform.
+- An object store through rclone (S3, B2), which has no quota to report.
 
 ## Remote probes
 
 - `probe.sh` ran under real `sh` on Linux and macOS in CI, and under Git Bash here.
 - `probe.ps1` ran under Windows PowerShell here (about 2 s, mostly PowerShell and
   CIM startup).
-- Both scripts are unchanged, byte for byte, between 0.1.0 and 0.2.0.
+- Both scripts were unchanged, byte for byte, between 0.1.0 and 0.2.0. Each has
+  since gained one command that reports the host's disks (`df -Pk` and
+  `Win32_LogicalDisk`). The new `probe.sh` line has run against the CachyOS host
+  below and under CI's `sh`; the new `probe.ps1` line has run locally but not yet
+  over ssh against a Windows host.
 - First live remote, third round: `hub` (a CachyOS laptop on a direct link, ssh
   alias `direct`) answered in about 0.28 s with its OS, CPU, 15 GB of memory, a
   GTX 1660 Ti with live figures, and its load. The same host probed correctly

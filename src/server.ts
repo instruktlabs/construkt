@@ -9,11 +9,13 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { memorySkillFiles, SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
-import { applyChanges, ConfigError, describe } from "./config.ts";
+import { applyChanges, ConfigError, describe, load as loadConfig } from "./config.ts";
+import { discover, type Sources } from "./discover.ts";
 import { Store } from "./history.ts";
 import { type Detector, probeReport, SshProber } from "./remotes.ts";
 import setupSkill from "./skills/construkt-setup/SKILL.md" with { type: "text" };
-import { type CallLog, orient, type Prober } from "./snapshot.ts";
+import { type CallLog, orient, type Prober, type StorageChecker } from "./snapshot.ts";
+import { type StorageDetector, StorageProber } from "./storage.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { VERSION } from "./version.ts";
 
@@ -25,23 +27,31 @@ export const SKILL = "construkt-setup";
 export const INSTRUCTIONS =
   "construkt tells you where you are running. Call orient at the start of a session " +
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
-  "is not configured, offer to set it up with config_get, probe_host and config_set.";
+  "is not configured, offer to set it up: discover finds the user's other machines and " +
+  "storage, and config_set writes what they approve.";
 
 export const ORIENT_DESCRIPTION =
-  "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disk), " +
-  "its current load, other machines you can reach, who you are working for, and the " +
+  "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks), " +
+  "its current load, other machines and storage you can reach, who you are working for, and the " +
   "current local time with timezone. Call once at the start of a session, before heavy " +
   "compute or anything date-sensitive, and again after a long gap.";
 
+const DISCOVER_DESCRIPTION =
+  "Find what could be added to the construkt config. With no arguments it lists the " +
+  "user's other machines (from their ssh config and Tailscale) and cloud storage (from " +
+  "rclone), reading local files only and contacting nothing. Pass hosts, storage or both " +
+  "to test those in one go: it reports what each one is and the single config_set change " +
+  "that adds everything that answered. It never writes anything.";
+
 const CONFIG_GET_DESCRIPTION =
   "Show the construkt config: the file path, whether it is locked, the keys config_set " +
-  "accepts, and the current file. Use before changing the machine name, user notes or " +
-  "remote hosts.";
+  "accepts, and the current file. Use before changing the machine name, user notes, " +
+  "remote hosts or storage.";
 
 const CONFIG_SET_DESCRIPTION =
   "Change the construkt config. Takes dotted keys and values, validates all of them, and " +
-  "writes the file only if every change is valid. Later agents read the notes fields, so " +
-  "write only what the user asked for.";
+  "writes the file only if every change is valid. Show the user the exact changes and get " +
+  "their agreement first: later agents read this file as coming from them.";
 
 const PROBE_HOST_DESCRIPTION =
   "Test whether another machine is reachable over ssh before adding it as a remote. " +
@@ -116,6 +126,9 @@ export async function loadSkillCatalog(): Promise<SkillCatalog | undefined> {
 export interface ServerParts {
   system?: System;
   prober?: Prober & Detector;
+  storage?: StorageChecker & StorageDetector;
+  /** Where discover looks for candidates; the user's own files and programs by default. */
+  sources?: Sources;
   store?: CallLog;
   skills?: SkillCatalog;
 }
@@ -125,6 +138,9 @@ export function buildServer(parts: ServerParts = {}): McpServer {
   const store = parts.store ?? new Store();
   const prober =
     parts.prober ?? new SshProber(undefined, store instanceof Store ? store : undefined);
+  const storage =
+    parts.storage ??
+    new StorageProber(undefined, store instanceof Store ? store : undefined, { background: true });
   const mcp = new McpServer({ name: NAME, version: VERSION }, { instructions: INSTRUCTIONS });
 
   // orient is registered first so it leads every tool list.
@@ -138,19 +154,77 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .array(z.string())
           .optional()
           .describe(
-            "Limit the output to these sections: time, env, remotes, user, history. " +
+            "Limit the output to these sections: time, env, remotes, storage, user, history. " +
               "Omit for all of them.",
           ),
         format: z
           .enum(["text", "json"])
           .default("text")
           .describe('"text" (default) for short labeled lines, "json" for JSON text.'),
+        fresh: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Re-check reachable machines and storage now instead of reporting what was " +
+              'checked earlier (shown as "checked 40m ago"). Costs up to a few seconds. ' +
+              "Use it before acting on a host's load or a drive's free space.",
+          ),
+        detail: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Longer text: every disk on its own line with free space, and each machine and " +
+              "storage target with all its figures. Combine with sections to keep it short. " +
+              "JSON always has every field.",
+          ),
       }),
       annotations: { readOnlyHint: true },
       _meta: ALWAYS_LOAD,
     },
-    async ({ sections, format }, ctx) =>
-      text(await orient(sections, format, { client: clientName(mcp, ctx), system, prober, store })),
+    async ({ sections, format, fresh, detail }, ctx) =>
+      text(
+        await orient(sections, format, {
+          client: clientName(mcp, ctx),
+          system,
+          prober,
+          storage,
+          store,
+          fresh,
+          detail,
+        }),
+      ),
+  );
+
+  mcp.registerTool(
+    "discover",
+    {
+      title: "Discover hosts and storage",
+      description: DISCOVER_DESCRIPTION,
+      inputSchema: z.object({
+        hosts: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "ssh aliases or hostnames to test, as listed by a call with no arguments. " +
+              "Leave out any machine that is not the user's own.",
+          ),
+        storage: z
+          .array(z.string())
+          .optional()
+          .describe('rclone remotes to test, for example ["gdrive:"].'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ hosts, storage: targets }) =>
+      text(
+        await discover(loadConfig(), {
+          hosts,
+          storage: targets,
+          prober,
+          stores: storage,
+          sources: parts.sources,
+        }),
+      ),
   );
 
   mcp.registerTool(
@@ -174,7 +248,8 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .describe(
             "Object of dotted config keys to new values, for example " +
               '{"env.name": "forge", "user.notes": "Prefers uv."}. A null value removes the ' +
-              'key. Add a remote with {"remotes.host.mini": {"host": "mini", "os": "posix"}}.',
+              'key. Add a remote with {"remotes.host.mini": {"host": "mini", "os": "posix"}} ' +
+              'and cloud storage with {"storage.remote.gdrive": {"target": "gdrive:"}}.',
           ),
       }),
       annotations: {
@@ -229,7 +304,8 @@ export async function serve(): Promise<void> {
   const store = new Store();
   const prober = new SshProber(undefined, store);
   // Read while the client is still connecting, so the first orient does not wait on it.
-  system.warm();
+  system.warm(loadConfig());
+  const storage = new StorageProber(undefined, store, { background: true });
   const skills = await loadSkillCatalog();
-  serveStdio(() => buildServer({ system, store, prober, skills }));
+  serveStdio(() => buildServer({ system, store, prober, storage, skills }));
 }

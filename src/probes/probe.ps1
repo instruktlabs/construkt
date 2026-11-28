@@ -18,4 +18,7 @@ if ($os.LastBootUpTime) { "uptime_s=$([int]((Get-Date) - $os.LastBootUpTime).Tot
 if (Get-Command nvidia-smi) {
   nvidia-smi --query-gpu=name,memory.total,memory.used,utilization.gpu --format=csv,noheader,nounits | ForEach-Object { "gpu=$_" }
 }
+Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object -First 6 | ForEach-Object {
+  "disk=$($_.DeviceID)|$([int64]($_.Size / 1KB))|$([int64](($_.Size - $_.FreeSpace) / 1KB))|$([int64]($_.FreeSpace / 1KB))"
+}
 'construkt_probe_end=1'

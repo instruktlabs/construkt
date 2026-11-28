@@ -20,11 +20,17 @@ export const GPU_MODES = ["auto", "nvidia", "none"];
 export const VIA_MODES = ["ssh"];
 export const OS_KINDS = ["posix", "windows"] as const;
 export const HOST_FIELDS = ["host", "via", "os", "notes"];
+export const STORAGE_VIA = ["rclone"];
+export const STORE_FIELDS = ["target", "via", "notes"];
 
 export const REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 // An ssh destination: user@host, hostname, IP or alias. It must not be able to
 // start with "-", which ssh would read as an option.
 export const SSH_HOST_RE = /^[A-Za-z0-9_[][A-Za-z0-9_.@:[\]%-]{0,252}$/;
+// An rclone remote, with an optional path: "gdrive:" or "gdrive:backups/2026". It
+// must not be able to start with "-", which rclone would read as an option, and
+// its name has two characters or more: rclone reads "C:" as a local drive.
+export const STORAGE_TARGET_RE = /^[A-Za-z0-9_][A-Za-z0-9_ .+@-]{1,62}:[^\x00-\x1f\x7f]{0,200}$/;
 const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g;
 const hasControl = (text: string) => /[\x00-\x08\x0b-\x1f\x7f]/.test(text);
 
@@ -38,6 +44,14 @@ export interface RemoteHost {
   host: string;
   via: string;
   os: string;
+  notes: string;
+}
+
+/** Storage that is not mounted on any machine, reached through a client such as rclone. */
+export interface StorageRemote {
+  name: string;
+  target: string;
+  via: string;
   notes: string;
 }
 
@@ -55,6 +69,9 @@ export interface Config {
   remotes_timeout_s: number;
   remotes_cache_s: number;
   hosts: RemoteHost[];
+  storage_timeout_s: number;
+  storage_cache_s: number;
+  stores: StorageRemote[];
   history_keep: number;
   history_show: number;
   lock: boolean;
@@ -75,6 +92,9 @@ export function defaults(path: string, overrides: Partial<Config> = {}): Config 
     remotes_timeout_s: 2,
     remotes_cache_s: 60,
     hosts: [],
+    storage_timeout_s: 5,
+    storage_cache_s: 3600,
+    stores: [],
     history_keep: 200,
     history_show: 2,
     lock: false,
@@ -85,9 +105,18 @@ export function defaults(path: string, overrides: Partial<Config> = {}): Config 
 
 // --------------------------------------------------------------------- paths
 
-function home(): string {
-  return os.homedir();
+/**
+ * The home directory, read the way Node documents `os.homedir()`: USERPROFILE on
+ * Windows, HOME elsewhere, then the account's own record. Bun on Linux and macOS
+ * keeps the HOME it started with (measured with Bun 1.4.2: Node followed a change
+ * made inside the process and Bun did not), so the variable is read here directly.
+ */
+export function homeDir(): string {
+  const set = process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
+  return set || os.homedir();
 }
+
+const home = homeDir;
 
 /** Platform config directory, matching where earlier versions kept the file. */
 export function configPath(): string {
@@ -196,6 +225,8 @@ const SCALARS: Record<string, [keyof Config, Check]> = {
   "output.sections": ["sections", sections],
   "remotes.timeout_s": ["remotes_timeout_s", numberRange(0.5, 30)],
   "remotes.cache_s": ["remotes_cache_s", numberRange(0, 3600)],
+  "storage.timeout_s": ["storage_timeout_s", numberRange(1, 60)],
+  "storage.cache_s": ["storage_cache_s", numberRange(0, 86400)],
   "history.keep": ["history_keep", intRange(0, 10000)],
   "history.show": ["history_show", intRange(0, 20)],
   "server.lock": ["lock", bool],
@@ -251,6 +282,46 @@ function checkHost(
   };
 }
 
+function checkStore(
+  entry: unknown,
+  index: number,
+  seen: Set<string>,
+): { store?: StorageRemote; problems: string[] } {
+  let where = `storage.remote[${index}]`;
+  if (!isTable(entry)) return { problems: [`${where}: must be a table`] };
+  const problems = Object.keys(entry)
+    .filter((key) => key !== "name" && !STORE_FIELDS.includes(key))
+    .map((key) => `${where}.${key}: unknown key`);
+  const name = entry.name;
+  if (typeof name !== "string" || !REMOTE_NAME_RE.test(name)) {
+    return { problems: [...problems, `${where}.name: must be letters, digits, '-' or '_'`] };
+  }
+  where = `storage.remote.${name}`;
+  if (seen.has(name)) return { problems: [...problems, `${where}: duplicate name`] };
+  const target = entry.target ?? `${name}:`;
+  if (typeof target !== "string" || !STORAGE_TARGET_RE.test(target)) {
+    problems.push(`${where}.target: must be an rclone remote such as "gdrive:"`);
+  }
+  const via = entry.via ?? "rclone";
+  if (typeof via !== "string" || !STORAGE_VIA.includes(via)) {
+    problems.push(`${where}.via: must be one of: ${STORAGE_VIA.join(", ")}`);
+  }
+  const storeNotes = entry.notes ?? "";
+  const notesError = notes(storeNotes);
+  if (notesError) problems.push(`${where}.notes: ${notesError}`);
+  if (problems.length > 0) return { problems };
+  seen.add(name);
+  return {
+    store: {
+      name,
+      target: target as string,
+      via: via as string,
+      notes: (storeNotes as string).trim(),
+    },
+    problems: [],
+  };
+}
+
 /** Fill `cfg` from parsed TOML. Returns problems; bad keys keep their default. */
 export function validate(data: unknown, cfg: Config): string[] {
   const problems: string[] = [];
@@ -276,6 +347,19 @@ export function validate(data: unknown, cfg: Config): string[] {
           const checked = checkHost(entry, index, seen);
           problems.push(...checked.problems);
           if (checked.host) cfg.hosts.push(checked.host);
+        });
+        continue;
+      }
+      if (dotted === "storage.remote") {
+        if (!Array.isArray(raw)) {
+          problems.push("storage.remote: must be an array of tables ([[storage.remote]])");
+          continue;
+        }
+        const seen = new Set<string>();
+        raw.forEach((entry, index) => {
+          const checked = checkStore(entry, index, seen);
+          problems.push(...checked.problems);
+          if (checked.store) cfg.stores.push(checked.store);
         });
         continue;
       }
@@ -356,40 +440,68 @@ export function settableKeys(): string[] {
   return [
     ...Object.keys(SCALARS).filter((key) => !key.startsWith("server.")),
     ...HOST_FIELDS.map((field) => `remotes.host.<name>.${field}`),
+    ...STORE_FIELDS.map((field) => `storage.remote.<name>.${field}`),
   ];
 }
 
-function changeHost(data: Table, key: string, value: unknown): string {
+/** One of the two lists of named entries in the file. */
+interface ListSpec {
+  table: string;
+  list: string;
+  fields: string[];
+  /** What a new entry starts as, before the given fields are applied. */
+  create(name: string): Table;
+  what: string;
+}
+
+const HOST_LIST: ListSpec = {
+  table: "remotes",
+  list: "host",
+  fields: HOST_FIELDS,
+  create: (name) => ({ name, via: "ssh", host: name }),
+  what: "remote",
+};
+
+const STORE_LIST: ListSpec = {
+  table: "storage",
+  list: "remote",
+  fields: STORE_FIELDS,
+  create: (name) => ({ name, via: "rclone", target: `${name}:` }),
+  what: "storage",
+};
+
+function changeEntry(data: Table, key: string, value: unknown, spec: ListSpec): string {
+  const prefix = `${spec.table}.${spec.list}`;
   const parts = key.split(".");
   const name = parts[2] ?? "";
   if ((parts.length !== 3 && parts.length !== 4) || !REMOTE_NAME_RE.test(name)) {
     throw new ConfigError(
-      `${key}: use remotes.host.<name> or remotes.host.<name>.<field>, where <name> is ` +
+      `${key}: use ${prefix}.<name> or ${prefix}.<name>.<field>, where <name> is ` +
         "letters, digits, '-' or '_'",
     );
   }
   const leaf = parts[3];
-  if (leaf !== undefined && !HOST_FIELDS.includes(leaf)) {
-    throw new ConfigError(`${key}: unknown field. Fields: ${HOST_FIELDS.join(", ")}`);
+  if (leaf !== undefined && !spec.fields.includes(leaf)) {
+    throw new ConfigError(`${key}: unknown field. Fields: ${spec.fields.join(", ")}`);
   }
-  const remotes = isTable(data.remotes) ? data.remotes : undefined;
-  const hosts = Array.isArray(remotes?.host) ? (remotes.host as Table[]) : undefined;
+  const remotes = isTable(data[spec.table]) ? (data[spec.table] as Table) : undefined;
+  const hosts = Array.isArray(remotes?.[spec.list]) ? (remotes[spec.list] as Table[]) : undefined;
   const index = hosts ? hosts.findIndex((entry) => isTable(entry) && entry.name === name) : -1;
 
   if (leaf === undefined && value === null) {
-    if (!hosts || index < 0) throw new ConfigError(`${key}: no remote named ${name}`);
+    if (!hosts || index < 0) throw new ConfigError(`${key}: no ${spec.what} named ${name}`);
     hosts.splice(index, 1);
-    return `remotes.host.${name}: removed`;
+    return `${prefix}.${name}: removed`;
   }
 
   const table = remotes ?? {};
-  data.remotes = table;
+  data[spec.table] = table;
   const list = hosts ?? [];
-  table.host = list;
+  table[spec.list] = list;
   const created = index < 0;
   let entry: Table;
   if (created) {
-    entry = { name, via: "ssh", host: name };
+    entry = spec.create(name);
     list.push(entry);
   } else {
     entry = list[index]!;
@@ -401,16 +513,16 @@ function changeHost(data: Table, key: string, value: unknown): string {
     }
     for (const [field, fieldValue] of Object.entries(value)) {
       if (field === "name") continue;
-      if (!HOST_FIELDS.includes(field)) throw new ConfigError(`${key}.${field}: unknown field`);
+      if (!spec.fields.includes(field)) throw new ConfigError(`${key}.${field}: unknown field`);
       entry[field] = clean(fieldValue);
     }
-    return `remotes.host.${name}: ${created ? "added" : "updated"}`;
+    return `${prefix}.${name}: ${created ? "added" : "updated"}`;
   }
 
   const before = created ? undefined : entry[leaf];
   if (value === null) delete entry[leaf];
   else entry[leaf] = value;
-  return `remotes.host.${name}.${leaf}: ${created ? "added, " : ""}${show(before)} -> ${show(value)}`;
+  return `${prefix}.${name}.${leaf}: ${created ? "added, " : ""}${show(before)} -> ${show(value)}`;
 }
 
 function atomicWrite(path: string, text: string): void {
@@ -472,7 +584,9 @@ export function applyChanges(changes: unknown, path: string = configPath()): str
       }
       report.push(`${key}: ${show(before)} -> ${show(value)}`);
     } else if (key.startsWith("remotes.host.")) {
-      report.push(changeHost(data, key, value));
+      report.push(changeEntry(data, key, value, HOST_LIST));
+    } else if (key.startsWith("storage.remote.")) {
+      report.push(changeEntry(data, key, value, STORE_LIST));
     } else {
       throw new ConfigError(`${key}: unknown key. Settable keys: ${settableKeys().join(", ")}`);
     }
@@ -500,6 +614,7 @@ export function describe(path: string = configPath()): string {
     "settable keys (config_set takes an object of these to values; null removes):",
     ...settableKeys().map((key) => `  ${key}`),
     "  remotes.host.<name> = null removes that remote",
+    "  storage.remote.<name> = null removes that storage",
   );
   if (cfg.exists) {
     let body: string;

@@ -21,7 +21,8 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "bun run build && bun test",
-    "check": "bun run typecheck && bun run lint && bun run test"
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "trial": "bun trials/driver.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

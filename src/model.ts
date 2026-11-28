@@ -6,7 +6,7 @@
  * Field names are snake_case because they are the JSON output format.
  */
 
-export const SECTIONS = ["time", "env", "remotes", "user", "history"] as const;
+export const SECTIONS = ["time", "env", "remotes", "storage", "user", "history"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export interface TimeInfo {
@@ -31,6 +31,10 @@ export interface Disk {
   mount: string;
   total_gb: number;
   used_pct: number;
+  /** Space this user can still write, which on Linux leaves out the blocks kept for root. */
+  free_gb?: number;
+  /** What it is, when that could be read: "NVMe SSD", "USB HDD", "network". */
+  kind?: string;
 }
 
 export interface Env {
@@ -63,12 +67,36 @@ export interface Remote {
   ram_total_gb?: number;
   load_pct?: number;
   gpus: Gpu[];
+  disks: Disk[];
+  /** What the machine calls itself, which tells two ssh names for one machine apart. */
+  hostname?: string;
   notes: string;
   /** UTC ISO time this result was measured. */
   checked?: string;
   /** Seconds since `checked` when the result came from cache. */
   age_s?: number;
   /** UTC ISO time the host last answered. */
+  last_seen?: string;
+}
+
+/** Storage that is not a mount on any machine: a cloud drive, reached through a client. */
+export interface Storage {
+  name: string;
+  /** What the client is asked about, for example an rclone remote: "gdrive:". */
+  target: string;
+  via: string;
+  up: boolean;
+  latency_ms?: number;
+  error?: string;
+  total_gb?: number;
+  used_gb?: number;
+  used_pct?: number;
+  notes: string;
+  /** UTC ISO time this result was measured. */
+  checked?: string;
+  /** Seconds since `checked` when the result came from cache. */
+  age_s?: number;
+  /** UTC ISO time the storage last answered. */
   last_seen?: string;
 }
 
@@ -94,6 +122,7 @@ export interface Snapshot {
   time?: TimeInfo;
   env?: Env;
   remotes?: Remote[];
+  storage?: Storage[];
   user?: User;
   history?: History;
   configured: boolean;
@@ -103,7 +132,7 @@ export interface Snapshot {
 }
 
 export function newRemote(name: string, host: string, extra: Partial<Remote> = {}): Remote {
-  return { name, host, via: "ssh", up: false, gpus: [], notes: "", ...extra };
+  return { name, host, via: "ssh", up: false, gpus: [], disks: [], notes: "", ...extra };
 }
 
 /** The JSON form: no unmeasured fields, floats rounded, rendering hints dropped. */

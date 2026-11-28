@@ -21,6 +21,9 @@ export interface RunResult {
 export interface RunOptions {
   input?: string | Uint8Array;
   timeoutS?: number;
+  /** The child's whole environment. Default: this process's. */
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
 }
 
 export type Runner = (cmd: readonly string[], options?: RunOptions) => Promise<RunResult>;
@@ -59,6 +62,8 @@ export const run: Runner = (cmd, options = {}) => {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
+      env: options.env,
+      cwd: options.cwd,
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -117,7 +122,7 @@ function cmdArgument(arg: string): string {
  * installed through npm are exactly that. Those go through cmd.exe, with every
  * argument escaped so that nothing in it is read as shell syntax.
  */
-function shimCommand(cmd: readonly string[]): [string, string[], boolean] {
+export function shimCommand(cmd: readonly string[]): [string, string[], boolean] {
   const file = cmd[0]!;
   const args = cmd.slice(1);
   if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file, args, false];
