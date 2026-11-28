@@ -140,6 +140,46 @@ describe("what kind of disk a mount is", () => {
     expect(kinds).toEqual({ "/": "NVMe SSD", "/scratch": "HDD" });
   });
 
+  test("Linux: a virtual disk is called one, whatever it claims about spinning", async () => {
+    // sysfs pads SCSI model names with spaces; the reader trims them.
+    const files: Record<string, string> = {
+      "/sys/block/sda/device/model": "Virtual Disk", // Hyper-V, on a GitHub runner
+      "/sys/block/sda/queue/rotational": "1",
+      "/sys/block/nvme0n1/device/model": "MSFT NVMe Accelerator v1.0", // Azure, ditto
+      "/sys/block/nvme0n1/queue/rotational": "0",
+      "/sys/block/nvme1n1/device/model": "Amazon Elastic Block Store",
+      "/sys/block/nvme1n1/queue/rotational": "0",
+      "/sys/block/nvme2n1/device/model": "Samsung SSD 980 PRO 1TB",
+      "/sys/block/nvme2n1/queue/rotational": "0",
+      "/sys/block/vda/queue/rotational": "1",
+      "/sys/block/sdb/device/model": "ST2000DM008-2FR1",
+      "/sys/block/sdb/queue/rotational": "1",
+    };
+    const sys = { read: async (path: string) => files[path], real: async () => undefined };
+    const disk = (mount: string, device: string) => ({ mount, device, fstype: "ext4" });
+    const kinds = await linuxKinds(
+      [
+        disk("/", "/dev/sda1"),
+        disk("/mnt/azure", "/dev/nvme0n1p1"),
+        disk("/mnt/ebs", "/dev/nvme1n1"),
+        disk("/fast", "/dev/nvme2n1p1"),
+        disk("/qemu", "/dev/vda1"),
+        disk("/xen", "/dev/xvda1"),
+        disk("/data", "/dev/sdb1"),
+      ],
+      sys,
+    );
+    expect(kinds).toEqual({
+      "/": "virtual disk",
+      "/mnt/azure": "virtual disk",
+      "/mnt/ebs": "virtual disk",
+      "/fast": "NVMe SSD",
+      "/qemu": "virtual disk",
+      "/xen": "virtual disk",
+      "/data": "HDD",
+    });
+  });
+
   test("Linux: device numbers come from mountinfo, the last mount at a point winning", () => {
     const numbers = deviceNumbers(
       [

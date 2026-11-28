@@ -133,6 +133,22 @@ const sysfs: SysReader = {
   real: (path) => realpath(path).catch(() => undefined),
 };
 
+/**
+ * Disks a hypervisor or cloud presents, by the model the guest sees. What such a
+ * disk reports says nothing of the storage behind it: Hyper-V's disks claim to
+ * spin, and AWS's NVMe volumes claim not to even when they are hard drives. The
+ * first two were seen on GitHub's runners; the rest are the names these
+ * platforms are documented to give.
+ */
+const VIRTUAL_MODEL =
+  /^(virtual disk|msft nvme accelerator|vmware virtual|qemu harddisk|vbox harddisk|amazon elastic block store|persistentdisk|nvme_card-pd)/i;
+
+/** virtio (vd*) and Xen (xvd*) disks are virtual by their driver alone. */
+async function isVirtual(base: string, sys: SysReader): Promise<boolean> {
+  if (/^x?vd[a-z]/.test(base)) return true;
+  return VIRTUAL_MODEL.test((await sys.read(`/sys/block/${base}/device/model`)) ?? "");
+}
+
 export async function linuxKinds(entries: MountEntry[], sys: SysReader = sysfs): Promise<Kinds> {
   const kinds: Kinds = {};
   let numbers: Record<string, string> | undefined;
@@ -148,6 +164,10 @@ export async function linuxKinds(entries: MountEntry[], sys: SysReader = sysfs):
       base = number ? await diskOfNumber(number, sys) : undefined;
     }
     if (!base) continue;
+    if (await isVirtual(base, sys)) {
+      kinds[entry.mount] = "virtual disk";
+      continue;
+    }
     const rotational = await sys.read(`/sys/block/${base}/queue/rotational`);
     const media = rotational === "0" ? "SSD" : rotational === "1" ? "HDD" : "";
     let bus = "";

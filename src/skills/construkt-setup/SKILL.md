@@ -120,6 +120,9 @@ the current contents. Then send only the keys that change.
   with `fresh` to ask now, and `detail` to see free space in GB.
 - A disk has no kind after it: the platform did not say what it is. On Windows
   and macOS the kind appears from the second call after a drive is attached.
+- `virtual disk`: a hypervisor or cloud provides it, often over the network, and
+  what it claims about itself says nothing of its speed. Measure before relying
+  on it for heavy scratch work.
 - A `limits:` line: this process runs in a container or a limited group, and may
   use only what that line says, whatever the `cpu:` and `ram:` lines show for the
   machine. Plan parallel work and memory against the limit.

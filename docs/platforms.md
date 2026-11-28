@@ -11,7 +11,7 @@ yet, not that it fails.
 |---|---|---|---|
 | Tested on | This desktop (Ryzen 7 3700X), and CI | A CachyOS laptop (kernel 7.3, Bun 1.4.5, Node 22.23), and CI (Ubuntu 24.04) | CI only: GitHub's `macos-latest` runner, a virtual machine |
 | Full test suite | Passes | Passes on the laptop and in CI | Passes in CI |
-| Disk kinds | PowerShell storage query, in the background, kept in `specs.json` | `/sys/block`: rotational flag, NVMe, USB, SD. A mount on `/dev/root` (GitHub's and Azure's VMs) is traced to its disk by device number | `diskutil info -plist`, one per disk, in the background, kept in `specs.json` |
+| Disk kinds | PowerShell storage query, in the background, kept in `specs.json` | `/sys/block`: rotational flag, NVMe, USB, SD. A mount on `/dev/root` (GitHub's and Azure's VMs) is traced to its disk by device number. A disk a hypervisor or cloud presents (by its model name, or virtio and Xen drivers) is "virtual disk" | `diskutil info -plist`, one per disk, in the background, kept in `specs.json` |
 | Disk percentage | Used over size, to the nearest point | As `df` shows it, rounded up as GNU `df` does; a test compares the two | Size minus free, because `/` is a small sealed volume on APFS; a test compares with `df`. A remote Mac is worked out the same way |
 | Memory in use | Total minus what Windows reports free | Total minus `MemAvailable` | Total minus free, speculative and inactive pages from `vm_stat`; a test checks this is never less than the kernel's own free count |
 | Config | `%LOCALAPPDATA%\construkt\config.toml` | `$XDG_CONFIG_HOME/construkt/config.toml`, else `~/.config/...` | `~/Library/Application Support/construkt/config.toml` |
@@ -143,8 +143,13 @@ Against the machine's own tools:
   the VM is the only limit.
 - **The disk showed no kind.** `/` is mounted from `/dev/root`, a name the kernel
   gives the boot disk that `/sys/block` does not list. It is now traced through its
-  device number (`/proc/self/mountinfo`, then `/sys/dev/block`) to `nvme0n1`, so
-  it reads "NVMe SSD", as `lsblk` has it.
+  device number (`/proc/self/mountinfo`, then `/sys/dev/block`) to `nvme0n1`.
+  That disk is Azure's "MSFT NVMe Accelerator", a managed disk behind a virtual
+  NVMe controller, so it reads "virtual disk". CI then showed why "SSD" or "HDD"
+  would be a guess there: another runner's Hyper-V "Virtual Disk" says it spins,
+  and an AWS hard-drive volume (st1, sc1) appears as an NVMe device, which Linux
+  always marks as not spinning. Windows and macOS virtual machines are not checked
+  for this yet.
 - **86% where `df` said 87%.** GNU `df` rounds up (86.08% prints as 87%); construkt
   rounded to the nearest. It now rounds up on Linux and on remote Linux hosts.
 - **The marker documented for Copilot was not set.** `COPILOT_AGENT_PROMPT` was

@@ -210,7 +210,8 @@ lock = false                   # true disables config_set
   built-in probe, which also reports the host's disks. ssh uses your existing
   keys, agent and ssh config, and never prompts.
 - **Disks say what they are** where the platform tells: `NVMe SSD`, `SATA SSD`,
-  `HDD`, `USB HDD`, `SD card`, `network`. Local free space is one system call per
+  `HDD`, `USB HDD`, `SD card`, `network`, or `virtual disk` where a hypervisor or
+  cloud presents it and its speed cannot be told. Local free space is one system call per
   mount, under a millisecond. On Windows the kind takes a PowerShell query of a
   second or two, so it is asked in the background, kept in `specs.json`, and
   shows from the next call after a drive is attached.
