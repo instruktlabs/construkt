@@ -45,17 +45,25 @@ class Step:
 # ---------------------------------------------------------------- the command
 
 
-def server_command(source: str | None = None, verb: str = "serve") -> list[str]:
+def server_command(
+    source: str | None = None, verb: str = "serve", *, for_shell: bool = False
+) -> list[str]:
     """How a harness should launch construkt.
 
     No source: the published package through uvx. A directory: that checkout's own
     environment. Anything else (a git URL, a pinned version): uvx --from.
+
+    `for_shell` is for command lines a harness passes to a shell, such as hooks.
+    Claude Code runs hooks through Git Bash on Windows, which strips backslashes
+    from an unquoted path, so the path is written with forward slashes.
     """
     if not source:
         return ["uvx", NAME, verb]
     path = Path(source).expanduser()
     if path.is_dir():
-        return ["uv", "run", "--directory", str(path.resolve()), NAME, verb]
+        resolved = path.resolve()
+        where = resolved.as_posix() if for_shell else str(resolved)
+        return ["uv", "run", "--directory", where, NAME, verb]
     return ["uvx", "--from", source, NAME, verb]
 
 
@@ -238,7 +246,8 @@ def plan(
             json_step(cwd / ".mcp.json", ["mcpServers", NAME], stdio)
         if hook:
             settings = (home if user else cwd) / ".claude" / "settings.json"
-            line = command_line([*server_command(source, "orient"), "--client", "claude-code-hook"])
+            orient = server_command(source, "orient", for_shell=True)
+            line = command_line([*orient, "--client", "claude-code-hook"])
             steps.append(
                 Step(
                     f"add a SessionStart hook to {settings} that runs: {line}",
@@ -254,6 +263,9 @@ def plan(
         codex_add = ["codex", "mcp", "add", NAME, "--", *argv]
 
         def register_codex() -> str:
+            # Codex rewrites its whole config file when it adds a server (key order
+            # and number formats in other entries change), so keep a copy first.
+            _backup(home / ".codex" / "config.toml")
             if _cli_has(runner, ["codex", "mcp", "get", NAME]):
                 _cli(runner, ["codex", "mcp", "remove", NAME], "remove the old entry")
             return _cli(runner, codex_add, "codex mcp add")

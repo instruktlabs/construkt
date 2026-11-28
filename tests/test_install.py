@@ -211,3 +211,6 @@ def test_from_a_checkout_is_used_for_both_server_and_hook(dirs, tmp_path):
     hook = read(cwd / ".claude" / "settings.json")["hooks"]["SessionStart"][0]["hooks"][0]
     assert hook["command"].startswith("uv run --directory ")
     assert hook["command"].endswith("construkt orient --client claude-code-hook")
+    # Claude Code runs hooks through Git Bash on Windows, which strips backslashes.
+    assert "\\" not in hook["command"]
+    assert tmp_path.resolve().as_posix() in hook["command"]
