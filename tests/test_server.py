@@ -8,6 +8,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 from fastmcp.exceptions import ToolError
+from fastmcp.skills import SkillsClientExtension
 from mcp.types import Implementation
 
 from construkt.model import Env, History
@@ -172,6 +173,34 @@ async def test_config_set_errors_are_tool_errors_with_a_usable_message(mode, tmp
             await client.call_tool("config_set", {"changes": {"env.name": "anvil"}})
         assert "status: locked" in (await client.call_tool("config_get", {})).content[0].text
     assert 'name = "forge"' in path.read_text()
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_setup_skill_is_served_as_a_resource_and_through_the_skills_extension(mode):
+    info = Implementation(name="test-harness", version="1.0")
+    server = build_server(system=FakeSystem())
+    async with Client(
+        server, mode=mode, client_info=info, extensions=[SkillsClientExtension()]
+    ) as client:
+        uris = [str(resource.uri) for resource in await client.list_resources()]
+        assert "skill://construkt-setup/SKILL.md" in uris
+        body = (await client.read_resource("skill://construkt-setup/SKILL.md"))[0].text
+        # The Skills extension exists only on 2026-07-28 connections. A handshake-era
+        # client still gets the skill, as the plain resource read above.
+        skills = await client.list_skills() if mode == "auto" else None
+    assert body.startswith("---\nname: construkt-setup\ndescription: Call the orient tool before")
+    for tool in ("orient", "config_get", "probe_host", "config_set"):
+        assert f"`{tool}`" in body
+    assert skills is None or len(skills) == 1
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_orient_prompt_is_offered_for_slash_commands(mode):
+    async with connect(mode) as client:
+        prompts = await client.list_prompts()
+        assert [prompt.name for prompt in prompts] == ["orient"]
+        rendered = await client.get_prompt("orient", {})
+    assert "orient tool" in rendered.messages[0].content.text
 
 
 def test_instructions_stand_alone_within_the_tightest_reported_limit():

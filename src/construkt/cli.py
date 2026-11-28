@@ -78,6 +78,27 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_install(args: argparse.Namespace) -> int:
+    from .install import InstallError, install
+
+    try:
+        report = install(
+            args.harness,
+            dry_run=args.dry_run,
+            scope=args.scope,
+            source=args.source,
+            hook=args.hook,
+            skill=not args.no_skill,
+        )
+    except InstallError as exc:
+        print(f"not installed: {exc}", file=sys.stderr)
+        return 1
+    print("\n".join(report))
+    if not args.dry_run:
+        print("Restart the harness, or reconnect its MCP servers, to pick up the change.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="construkt",
@@ -115,6 +136,29 @@ def build_parser() -> argparse.ArgumentParser:
     setter = actions.add_parser("set", help="set keys, e.g. env.name=forge history.show=3")
     setter.add_argument("pairs", nargs="+", metavar="key=value", help="value is JSON or a string")
     cfg.set_defaults(run=_cmd_config)
+
+    from .install import HARNESSES
+
+    inst = commands.add_parser(
+        "install", help="register the server and copy the setup skill into a harness"
+    )
+    inst.add_argument("harness", choices=HARNESSES)
+    inst.add_argument("--scope", choices=("user", "project"), default="user")
+    inst.add_argument(
+        "--from",
+        dest="source",
+        metavar="SOURCE",
+        help="launch from a local checkout directory, git URL or version spec instead of "
+        "the published package",
+    )
+    inst.add_argument(
+        "--hook",
+        action="store_true",
+        help="claude-code only: also add a SessionStart hook that prints the snapshot",
+    )
+    inst.add_argument("--no-skill", action="store_true", help="do not copy the setup skill")
+    inst.add_argument("--dry-run", action="store_true", help="print what would change, do nothing")
+    inst.set_defaults(run=_cmd_install)
     return parser
 
 

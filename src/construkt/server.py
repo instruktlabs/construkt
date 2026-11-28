@@ -20,6 +20,7 @@ from pydantic import Field
 
 from . import __version__, config
 from .history import Store
+from .install import SKILL
 from .remotes import SshProber, probe_report
 from .snapshot import orient as core_orient
 from .system import LocalSystem
@@ -81,11 +82,43 @@ def client_name(ctx: Context) -> str | None:
     return name or None
 
 
+ORIENT_PROMPT = (
+    "Call the construkt orient tool, then tell me briefly where this session is running: "
+    "the machine and its current load, which other machines are reachable, and the current "
+    "local time."
+)
+
+
+def _skill_providers() -> list[Any]:
+    """Serve the setup skill over MCP for harnesses that load skills from servers.
+
+    An optional layer: the same skill ships as files, and every step in it uses
+    the tools. If it cannot be loaded the server still starts with its tools.
+    """
+    try:
+        from fastmcp import Skill
+        from fastmcp.skills.provider import SkillCatalogProvider
+
+        return [SkillCatalogProvider([Skill.from_package("construkt", f"skills/{SKILL}")])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def build_server(*, system: Any = None, prober: Any = None, store: Any = None) -> FastMCP:
     system = system or LocalSystem()
     store = store if store is not None else Store()
     prober = prober if prober is not None else SshProber(store=store)
-    mcp = FastMCP("construkt", instructions=INSTRUCTIONS, version=__version__)
+    mcp = FastMCP(
+        "construkt", instructions=INSTRUCTIONS, version=__version__, providers=_skill_providers()
+    )
+
+    @mcp.prompt(
+        name="orient",
+        description="Show where this session is running: machine, load, reachable hosts, "
+        "user and local time.",
+    )
+    def orient_prompt():
+        return ORIENT_PROMPT
 
     # orient is registered first so it leads every tool list.
     @mcp.tool(
