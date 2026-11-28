@@ -1,0 +1,235 @@
+/**
+ * The MCP server. Tools are the whole contract; everything else repeats them.
+ *
+ * Every tool returns plain text only: no output schema and no structured content,
+ * because harnesses disagree on whether text or structured content reaches the model.
+ */
+
+import { McpServer } from "@modelcontextprotocol/server";
+import { memorySkillFiles, SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import * as z from "zod/v4";
+import { applyChanges, ConfigError, describe } from "./config.ts";
+import { Store } from "./history.ts";
+import { type Detector, probeReport, SshProber } from "./remotes.ts";
+import setupSkill from "./skills/construkt-setup/SKILL.md" with { type: "text" };
+import { type CallLog, orient, type Prober } from "./snapshot.ts";
+import { LocalSystem, type System } from "./system.ts";
+import { VERSION } from "./version.ts";
+
+export const NAME = "construkt";
+export const SKILL = "construkt-setup";
+
+// Kept self-contained and well under 512 characters, the tightest limit any
+// harness is reported to apply to server instructions.
+export const INSTRUCTIONS =
+  "construkt tells you where you are running. Call orient at the start of a session " +
+  "and before compute-heavy or time-sensitive work. If orient reports that the server " +
+  "is not configured, offer to set it up with config_get, probe_host and config_set.";
+
+export const ORIENT_DESCRIPTION =
+  "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disk), " +
+  "its current load, other machines you can reach, who you are working for, and the " +
+  "current local time with timezone. Call once at the start of a session, before heavy " +
+  "compute or anything date-sensitive, and again after a long gap.";
+
+const CONFIG_GET_DESCRIPTION =
+  "Show the construkt config: the file path, whether it is locked, the keys config_set " +
+  "accepts, and the current file. Use before changing the machine name, user notes or " +
+  "remote hosts.";
+
+const CONFIG_SET_DESCRIPTION =
+  "Change the construkt config. Takes dotted keys and values, validates all of them, and " +
+  "writes the file only if every change is valid. Later agents read the notes fields, so " +
+  "write only what the user asked for.";
+
+const PROBE_HOST_DESCRIPTION =
+  "Test whether another machine is reachable over ssh before adding it as a remote. " +
+  "Reports its OS, CPU, memory and load, and the exact config_set change that adds it. " +
+  "Uses the user's existing ssh keys; it never prompts and never changes anything.";
+
+export const ORIENT_PROMPT =
+  "Call the construkt orient tool, then tell me briefly where this session is running: " +
+  "the machine and its current load, which other machines are reachable, and the current " +
+  "local time.";
+
+// Claude Code defers MCP tool definitions behind tool search unless told otherwise.
+const ALWAYS_LOAD = { "anthropic/alwaysLoad": true };
+const CLIENT_INFO_KEY = "io.modelcontextprotocol/clientInfo";
+
+export function skillText(): string {
+  return setupSkill.replace(/\r\n/g, "\n");
+}
+
+const text = (body: string) => ({ content: [{ type: "text" as const, text: body }] });
+const failure = (body: string) => ({ ...text(body), isError: true });
+
+function nameOf(value: unknown): unknown {
+  return typeof value === "object" && value !== null ? (value as { name?: unknown }).name : null;
+}
+
+/** Name of the calling client, in either protocol era, or undefined. */
+export function clientName(mcp: McpServer, ctx: unknown): string | undefined {
+  let name: unknown;
+  try {
+    // 2026-07-28: the client names itself on every request.
+    const request = (ctx as { mcpReq?: Record<string, unknown> } | undefined)?.mcpReq;
+    const envelope = request?.envelope as Record<string, unknown> | undefined;
+    const meta = request?._meta as Record<string, unknown> | undefined;
+    name = nameOf(envelope?.[CLIENT_INFO_KEY]) ?? nameOf(meta?.[CLIENT_INFO_KEY]);
+  } catch {
+    name = undefined;
+  }
+  if (typeof name !== "string" || !name) {
+    try {
+      // Handshake era: it named itself once, in initialize.
+      name = mcp.server.getClientVersion()?.name;
+    } catch {
+      name = undefined;
+    }
+  }
+  if (typeof name !== "string") return undefined;
+  return (
+    name
+      .replace(/[^\p{L}\p{N}_ .:/@+-]/gu, "")
+      .trim()
+      .slice(0, 48) || undefined
+  );
+}
+
+type SkillCatalog = Awaited<ReturnType<typeof SkillsExtension.load>>;
+
+/**
+ * The setup skill, for harnesses that load skills from servers.
+ *
+ * An optional layer: the same skill ships as files, and every step in it uses
+ * the tools. If it cannot be loaded the server still starts with its tools.
+ */
+export async function loadSkillCatalog(): Promise<SkillCatalog | undefined> {
+  try {
+    return await SkillsExtension.load(memorySkillFiles({ [`${SKILL}/SKILL.md`]: skillText() }));
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ServerParts {
+  system?: System;
+  prober?: Prober & Detector;
+  store?: CallLog;
+  skills?: SkillCatalog;
+}
+
+export function buildServer(parts: ServerParts = {}): McpServer {
+  const system = parts.system ?? new LocalSystem();
+  const store = parts.store ?? new Store();
+  const prober =
+    parts.prober ?? new SshProber(undefined, store instanceof Store ? store : undefined);
+  const mcp = new McpServer({ name: NAME, version: VERSION }, { instructions: INSTRUCTIONS });
+
+  // orient is registered first so it leads every tool list.
+  mcp.registerTool(
+    "orient",
+    {
+      title: "Orient",
+      description: ORIENT_DESCRIPTION,
+      inputSchema: z.object({
+        sections: z
+          .array(z.string())
+          .optional()
+          .describe(
+            "Limit the output to these sections: time, env, remotes, user, history. " +
+              "Omit for all of them.",
+          ),
+        format: z
+          .enum(["text", "json"])
+          .default("text")
+          .describe('"text" (default) for short labeled lines, "json" for JSON text.'),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: ALWAYS_LOAD,
+    },
+    async ({ sections, format }, ctx) =>
+      text(await orient(sections, format, { client: clientName(mcp, ctx), system, prober, store })),
+  );
+
+  mcp.registerTool(
+    "config_get",
+    {
+      title: "Read construkt config",
+      description: CONFIG_GET_DESCRIPTION,
+      annotations: { readOnlyHint: true },
+    },
+    async () => text(describe()),
+  );
+
+  mcp.registerTool(
+    "config_set",
+    {
+      title: "Change construkt config",
+      description: CONFIG_SET_DESCRIPTION,
+      inputSchema: z.object({
+        changes: z
+          .record(z.string(), z.unknown())
+          .describe(
+            "Object of dotted config keys to new values, for example " +
+              '{"env.name": "forge", "user.notes": "Prefers uv."}. A null value removes the ' +
+              'key. Add a remote with {"remotes.host.mini": {"host": "mini", "os": "posix"}}.',
+          ),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ changes }) => {
+      try {
+        const report = applyChanges(changes);
+        return text(["config updated:", ...report.map((line) => `  ${line}`)].join("\n"));
+      } catch (error) {
+        if (error instanceof ConfigError) return failure(error.message);
+        throw error;
+      }
+    },
+  );
+
+  mcp.registerTool(
+    "probe_host",
+    {
+      title: "Probe a host",
+      description: PROBE_HOST_DESCRIPTION,
+      inputSchema: z.object({
+        host: z.string().describe("ssh alias, hostname, Tailscale name or user@host to test."),
+        via: z.enum(["ssh"]).default("ssh").describe('How to reach it. Only "ssh" is supported.'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ host, via }) => text(await probeReport(host, { via, prober })),
+  );
+
+  mcp.registerPrompt(
+    "orient",
+    {
+      description:
+        "Show where this session is running: machine, load, reachable hosts, user and " +
+        "local time.",
+    },
+    () => ({ messages: [{ role: "user", content: { type: "text", text: ORIENT_PROMPT } }] }),
+  );
+
+  parts.skills?.attach(mcp);
+  return mcp;
+}
+
+/** Run over stdio. stdout carries protocol messages only; logs go to stderr. */
+export async function serve(): Promise<void> {
+  const system = new LocalSystem();
+  const store = new Store();
+  const prober = new SshProber(undefined, store);
+  // Read while the client is still connecting, so the first orient does not wait on it.
+  system.warm();
+  const skills = await loadSkillCatalog();
+  serveStdio(() => buildServer({ system, store, prober, skills }));
+}

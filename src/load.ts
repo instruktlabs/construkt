@@ -1,0 +1,165 @@
+/** Live measurements: CPU load, memory, disk usage, uptime. */
+
+import { readdir, readFile, stat, statfs } from "node:fs/promises";
+import os from "node:os";
+import type { Disk } from "./model.ts";
+import { ok, type Runner, run } from "./proc.ts";
+
+const GIB = 1024 ** 3;
+
+// Filesystems that are not storage a job could use.
+// biome-ignore format: a compact list reads better
+const PSEUDO_FS = new Set([
+  "autofs", "binfmt_misc", "bpf", "cgroup", "cgroup2", "configfs", "debugfs", "devfs", "devpts",
+  "devtmpfs", "efivarfs", "fusectl", "hugetlbfs", "mqueue", "nsfs", "overlay", "proc", "pstore",
+  "ramfs", "rpc_pipefs", "securityfs", "squashfs", "sysfs", "tmpfs", "tracefs",
+]);
+// biome-ignore format: a compact list reads better
+const SKIP_MOUNT_PREFIXES = [
+  "/snap/", "/boot", "/run/", "/dev/", "/sys/", "/proc/", "/var/lib/docker/",
+];
+
+function cpuTimes(): { idle: number; total: number } {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    for (const value of Object.values(cpu.times)) total += value;
+    idle += cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+/** Percentage over a short sample, so it means "right now". */
+export async function cpuLoad(intervalMs = 150): Promise<number | undefined> {
+  try {
+    const before = cpuTimes();
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    const after = cpuTimes();
+    const total = after.total - before.total;
+    if (total <= 0) return undefined;
+    const busy = 1 - (after.idle - before.idle) / total;
+    return Math.round(100 * Math.min(1, Math.max(0, busy)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bytes of memory a new process could use, which is more than the "free" figure. */
+async function availableBytes(runner: Runner): Promise<number> {
+  if (process.platform === "linux") {
+    const info = await readFile("/proc/meminfo", "utf8").catch(() => "");
+    const kb = /^MemAvailable:\s+(\d+)\s*kB/m.exec(info)?.[1];
+    if (kb) return Number(kb) * 1024;
+  }
+  if (process.platform === "darwin") {
+    // os.freemem() counts only free pages here; inactive pages are reusable too.
+    const result = await runner(["vm_stat"], { timeoutS: 2 });
+    const pageSize = Number(/page size of (\d+) bytes/.exec(result.out)?.[1]);
+    const pages = (label: string) =>
+      Number(new RegExp(`^${label}:\\s+(\\d+)`, "m").exec(result.out)?.[1]);
+    const usable = pages("Pages free") + pages("Pages inactive");
+    if (ok(result) && pageSize > 0 && usable > 0) return usable * pageSize;
+  }
+  return os.freemem();
+}
+
+/** Total and used memory in GiB, where used is total minus available. */
+export async function memory(runner: Runner = run): Promise<{ total?: number; used?: number }> {
+  try {
+    const total = os.totalmem();
+    if (!(total > 0)) return {};
+    const available = Math.min(total, await availableBytes(runner));
+    return { total: total / GIB, used: (total - available) / GIB };
+  } catch {
+    return {};
+  }
+}
+
+export function uptimeS(): number | undefined {
+  const seconds = os.uptime();
+  return seconds >= 0 ? Math.floor(seconds) : undefined;
+}
+
+function unescapeMount(path: string): string {
+  return path.replace(/\\(\d{3})/g, (_all, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+/** Real mount points from the text of /proc/mounts, one per device. */
+export function mountsFromProc(text: string): string[] {
+  const mounts: string[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split("\n")) {
+    const [device, rawMount, fstype] = line.split(" ");
+    if (!device || !rawMount || !fstype) continue;
+    const mount = unescapeMount(rawMount);
+    if (PSEUDO_FS.has(fstype.toLowerCase()) || !device.startsWith("/")) continue;
+    if (SKIP_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix)) || seen.has(device)) {
+      continue;
+    }
+    seen.add(device);
+    mounts.push(mount);
+  }
+  return mounts;
+}
+
+async function defaultMounts(): Promise<string[]> {
+  if (process.platform === "win32") {
+    return Array.from({ length: 26 }, (_unused, index) => `${String.fromCharCode(65 + index)}:\\`);
+  }
+  if (process.platform === "linux") {
+    const mounts = mountsFromProc(await readFile("/proc/mounts", "utf8").catch(() => ""));
+    return mounts.length > 0 ? mounts : ["/"];
+  }
+  if (process.platform === "darwin") {
+    // "/" plus other volumes; /Volumes also holds a link back to the boot disk.
+    const root = await stat("/");
+    const mounts = ["/"];
+    for (const name of await readdir("/Volumes").catch(() => [] as string[])) {
+      const path = `/Volumes/${name}`;
+      const info = await stat(path).catch(() => undefined);
+      if (info?.isDirectory() && info.dev !== root.dev) mounts.push(path);
+    }
+    return mounts;
+  }
+  return ["/"];
+}
+
+/** 'C:\' reads better as 'C:'. */
+function label(mount: string): string {
+  return process.platform === "win32" && /^[A-Za-z]:\\$/.test(mount) ? mount.slice(0, 2) : mount;
+}
+
+async function usage(mount: string): Promise<Disk | undefined> {
+  // An empty card reader or a dead network drive can hang; do not wait on it.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), 750);
+  });
+  try {
+    const stats = await Promise.race([statfs(mount), timeout]);
+    if (!stats || !(stats.blocks > 0)) return undefined;
+    const used = stats.blocks - stats.bfree;
+    const reachable = used + stats.bavail;
+    return {
+      mount: label(mount),
+      total_gb: (stats.blocks * stats.bsize) / GIB,
+      used_pct: reachable > 0 ? Math.round((100 * used) / reachable) : 0,
+    };
+  } catch {
+    return undefined; // unmounted, denied or no such drive
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function disks(selected?: string[]): Promise<Disk[]> {
+  try {
+    const mounts = selected ?? (await defaultMounts());
+    const results = await Promise.all(mounts.map(usage));
+    return results.filter((disk): disk is Disk => disk !== undefined);
+  } catch {
+    return [];
+  }
+}

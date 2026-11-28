@@ -1,0 +1,357 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  addSessionHook,
+  HARNESSES,
+  InstallError,
+  install,
+  mergeJsonEntry,
+  serverCommand,
+} from "../src/install.ts";
+import type { Runner } from "../src/proc.ts";
+import { result } from "./helpers.ts";
+
+/** Every program is "installed"; nothing is looked up on the real PATH. */
+const which = (name: string) => `/bin/${name}`;
+const onlyNode = (name: string) => (name === "bun" ? undefined : `/bin/${name}`);
+const nothing = () => undefined;
+
+const BUNX = { command: "bunx", args: ["construkt", "serve"] };
+
+/** Records harness CLI calls. `known` lists servers that `mcp get` should find. */
+function fakeCli(known: string[] = []): { runner: Runner; calls: string[][] } {
+  const calls: string[][] = [];
+  const runner: Runner = async (argv) => {
+    const args = argv.slice(1);
+    calls.push(args);
+    if (args[0] === "mcp" && args[1] === "get") {
+      return result({ code: known.includes(args[2] ?? "") ? 0 : 1 });
+    }
+    return result();
+  };
+  return { runner, calls };
+}
+
+let tmp: string;
+let home: string;
+let cwd: string;
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "construkt-"));
+  home = join(tmp, "home");
+  cwd = join(tmp, "project");
+  mkdirSync(home);
+  mkdirSync(cwd);
+});
+
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+// biome-ignore lint/suspicious/noExplicitAny: tests reach into parsed JSON files freely
+function read(path: string): any {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+/** A checkout directory that has been built: it holds dist/construkt.mjs. */
+function builtCheckout(): { dir: string; bundle: string } {
+  const dir = join(tmp, "checkout");
+  mkdirSync(join(dir, "dist"), { recursive: true });
+  const bundle = join(resolve(dir), "dist", "construkt.mjs");
+  writeFileSync(bundle, "// stand-in bundle\n", "utf8");
+  return { dir, bundle };
+}
+
+// ----------------------------------------------------------------- the command
+
+describe("the server command", () => {
+  test("default command is the published package through bunx", () => {
+    expect(serverCommand({ which })).toEqual(["bunx", "construkt", "serve"]);
+  });
+
+  test("without bun the published package goes through npx", () => {
+    const npx = process.platform === "win32" ? ["cmd", "/c", "npx"] : ["npx"];
+    expect(serverCommand({ which: onlyNode })).toEqual([...npx, "-y", "construkt", "serve"]);
+  });
+
+  test("a directory source runs that checkout's bundle", () => {
+    const { dir, bundle } = builtCheckout();
+    expect(serverCommand({ source: dir, which })).toEqual(["bun", bundle, "serve"]);
+    expect(serverCommand({ source: dir, verb: "orient", which: onlyNode })).toEqual([
+      "node",
+      bundle,
+      "orient",
+    ]);
+  });
+
+  test("a directory without a bundle says how to build it", () => {
+    const dir = join(tmp, "unbuilt");
+    mkdirSync(dir);
+    expect(() => serverCommand({ source: dir, which })).toThrow(InstallError);
+    expect(() => serverCommand({ source: dir, which })).toThrow("bun run build");
+  });
+
+  test("any other source goes through --package", () => {
+    const url = "git+https://github.com/instruktlabs/construkt";
+    expect(serverCommand({ source: url, which })).toEqual([
+      "bunx",
+      "--package",
+      url,
+      "construkt",
+      "serve",
+    ]);
+    expect(serverCommand({ source: url, which: onlyNode }).slice(-5)).toEqual([
+      "-y",
+      "--package",
+      url,
+      "construkt",
+      "serve",
+    ]);
+  });
+
+  test("for a shell the bundle path is written with forward slashes", () => {
+    const { dir, bundle } = builtCheckout();
+    const [runtime, path, verb] = serverCommand({ source: dir, forShell: true, which });
+    expect([runtime, verb]).toEqual(["bun", "serve"]);
+    expect(path).not.toContain("\\");
+    expect(path).toBe(bundle.replaceAll("\\", "/"));
+  });
+
+  test("an explicit runtime is honored", () => {
+    const { dir, bundle } = builtCheckout();
+    expect(serverCommand({ source: dir, runtime: "node", which })).toEqual([
+      "node",
+      bundle,
+      "serve",
+    ]);
+    expect(serverCommand({ runtime: "node", which }).slice(-4)).toEqual([
+      "npx",
+      "-y",
+      "construkt",
+      "serve",
+    ]);
+    expect(serverCommand({ runtime: "bun", which: nothing })).toEqual([
+      "bunx",
+      "construkt",
+      "serve",
+    ]);
+  });
+
+  test("an unknown runtime is refused", () => {
+    expect(() => serverCommand({ runtime: "deno", which })).toThrow(InstallError);
+  });
+});
+
+// ------------------------------------------------------------------ json files
+
+describe("json files", () => {
+  test("json merge keeps everything else and writes a backup", () => {
+    const path = join(tmp, "mcp.json");
+    const original = { mcpServers: { other: { command: "x", args: [] } }, theme: "dark" };
+    writeFileSync(path, JSON.stringify(original), "utf8");
+    const entry = { command: "bunx", args: ["construkt", "serve"] };
+
+    expect(mergeJsonEntry(path, ["mcpServers", "construkt"], entry)).toContain(
+      "added mcpServers.construkt",
+    );
+    expect(read(path)).toEqual({
+      mcpServers: { other: { command: "x", args: [] }, construkt: entry },
+      theme: "dark",
+    });
+    expect(read(join(tmp, "mcp.json.bak"))).toEqual(original);
+    expect(mergeJsonEntry(path, ["mcpServers", "construkt"], entry)).toContain(
+      "already up to date",
+    );
+  });
+
+  test("a file with comments is left alone and the snippet is given", () => {
+    const path = join(tmp, "settings.json");
+    const text = '{\n  // my comment\n  "mcpServers": {}\n}\n';
+    writeFileSync(path, text, "utf8");
+
+    let caught: unknown;
+    try {
+      mergeJsonEntry(path, ["mcpServers", "construkt"], { command: "bunx" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InstallError);
+    const message = (caught as InstallError).message;
+    expect(message).toContain("by hand");
+    expect(message).toContain('"construkt"');
+    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(existsSync(join(tmp, "settings.json.bak"))).toBe(false);
+  });
+
+  test("session hook is appended without disturbing existing hooks", () => {
+    const path = join(tmp, "settings.json");
+    const mine = { matcher: "", hooks: [{ type: "command", command: "notify.ps1" }] };
+    writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [mine], Stop: [mine] } }), "utf8");
+    const command = "bunx construkt orient --client claude-code-hook";
+
+    expect(addSessionHook(path, command)).toContain("added");
+    const data = read(path);
+    expect(data.hooks.Stop).toEqual([mine]);
+    expect(data.hooks.SessionStart[0]).toEqual(mine);
+    expect(data.hooks.SessionStart[1]).toEqual({
+      matcher: "startup|resume|clear|compact",
+      hooks: [{ type: "command", command, timeout: 20 }],
+    });
+
+    // Running it again changes nothing; a new command replaces the old one in place.
+    expect(addSessionHook(path, command)).toContain("already present");
+    const changed = "node /opt/construkt/dist/construkt.mjs orient --client claude-code-hook";
+    expect(addSessionHook(path, changed)).toContain("updated");
+    const groups = read(path).hooks.SessionStart;
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toEqual(mine);
+    expect(groups[1].hooks).toEqual([{ type: "command", command: changed, timeout: 20 }]);
+  });
+});
+
+// ------------------------------------------------------------------- harnesses
+
+describe("harnesses", () => {
+  test("dry run describes every harness and touches nothing", async () => {
+    const cli = fakeCli();
+    for (const harness of HARNESSES) {
+      const lines = await install(harness, { dryRun: true, runner: cli.runner, which, home, cwd });
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.every((line) => line.startsWith("would "))).toBe(true);
+      expect(lines.some((line) => line.includes("construkt-setup"))).toBe(true);
+    }
+    expect(cli.calls).toEqual([]);
+    expect(readdirSync(home)).toEqual([]);
+    expect(readdirSync(cwd)).toEqual([]);
+  });
+
+  test("claude code uses its own cli and replaces an old entry", async () => {
+    const cli = fakeCli(["construkt"]);
+    await install("claude-code", { runner: cli.runner, which, home, cwd });
+
+    expect(cli.calls[0]).toEqual(["mcp", "get", "construkt"]);
+    expect(cli.calls[1]).toEqual(["mcp", "remove", "--scope", "user", "construkt"]);
+    expect(cli.calls[2]?.slice(0, 5)).toEqual(["mcp", "add-json", "--scope", "user", "construkt"]);
+    expect(JSON.parse(cli.calls[2]![5]!)).toEqual({ type: "stdio", ...BUNX });
+    const skill = join(home, ".claude", "skills", "construkt-setup", "SKILL.md");
+    expect(readFileSync(skill, "utf8")).toStartWith("---\nname: construkt-setup\n");
+  });
+
+  test("the harness cli is called by the path it was found at", async () => {
+    const argvs: string[][] = [];
+    const runner: Runner = async (argv) => {
+      argvs.push([...argv]);
+      return result();
+    };
+    await install("opencode", { runner, which, home, cwd, skill: false });
+    expect(argvs).toEqual([
+      ["/bin/opencode", "mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],
+    ]);
+  });
+
+  test("claude code project scope writes mcp json and hook", async () => {
+    const runner = fakeCli().runner;
+    await install("claude-code", { scope: "project", hook: true, runner, which, home, cwd });
+
+    expect(read(join(cwd, ".mcp.json")).mcpServers.construkt.command).toBe("bunx");
+    const settings = read(join(cwd, ".claude", "settings.json"));
+    const hook = settings.hooks.SessionStart[0].hooks[0];
+    expect(hook.command).toBe("bunx construkt orient --client claude-code-hook");
+    expect(existsSync(join(cwd, ".claude", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
+  });
+
+  test("codex and opencode use their own add commands", async () => {
+    const cli = fakeCli();
+    const options = { runner: cli.runner, which, home, cwd };
+    await install("codex", options);
+    await install("opencode", options);
+    await install("opencode", { ...options, scope: "project", skill: false });
+
+    expect(cli.calls).toEqual([
+      ["mcp", "get", "construkt"],
+      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
+      ["mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],
+      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
+    ]);
+    expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
+  });
+
+  const shapes: [string, string, string, string, Record<string, unknown>][] = [
+    ["cursor", "user", ".cursor/mcp.json", "mcpServers", { type: "stdio" }],
+    ["cursor", "project", ".cursor/mcp.json", "mcpServers", { type: "stdio" }],
+    ["gemini", "user", ".gemini/settings.json", "mcpServers", {}],
+    ["antigravity", "user", ".gemini/config/mcp_config.json", "mcpServers", {}],
+    ["vscode", "user", ".copilot/mcp-config.json", "mcpServers", { type: "stdio", tools: ["*"] }],
+    ["vscode", "project", ".vscode/mcp.json", "servers", { type: "stdio" }],
+  ];
+
+  test.each(shapes)(
+    "%s at %s scope gets the documented entry shape in %s",
+    async (harness, scope, file, key, extra) => {
+      await install(harness, { scope, runner: fakeCli().runner, which, home, cwd });
+      const base = scope === "user" ? home : cwd;
+      expect(read(join(base, file))[key].construkt).toEqual({ ...BUNX, ...extra });
+    },
+  );
+
+  test("antigravity skill goes to its own folder", async () => {
+    await install("antigravity", { runner: fakeCli().runner, which, home, cwd });
+    const skill = join(home, ".gemini", "config", "skills", "construkt-setup", "SKILL.md");
+    expect(existsSync(skill)).toBe(true);
+  });
+
+  test("a missing harness cli gives the command to run by hand", async () => {
+    const cli = fakeCli();
+    const attempt = install("codex", { runner: cli.runner, which: nothing, home, cwd });
+    await expect(attempt).rejects.toBeInstanceOf(InstallError);
+    await expect(attempt).rejects.toThrow("Run this yourself: codex mcp add construkt");
+    expect(cli.calls).toEqual([]);
+  });
+
+  test("unsupported combinations are refused before anything changes", async () => {
+    const refused: [string, { scope?: string; hook?: boolean }][] = [
+      ["codex", { scope: "project" }],
+      ["cursor", { hook: true }],
+      ["nope", {}],
+    ];
+    for (const [harness, options] of refused) {
+      const attempt = install(harness, { ...options, runner: fakeCli().runner, which, home, cwd });
+      await expect(attempt).rejects.toBeInstanceOf(InstallError);
+    }
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test("from a checkout is used for both server and hook", async () => {
+    const { dir, bundle } = builtCheckout();
+    const runner = fakeCli().runner;
+    await install("claude-code", {
+      scope: "project",
+      hook: true,
+      source: dir,
+      runner,
+      which,
+      home,
+      cwd,
+    });
+
+    const entry = read(join(cwd, ".mcp.json")).mcpServers.construkt;
+    expect(entry).toEqual({ type: "stdio", command: "bun", args: [bundle, "serve"] });
+    const settings = read(join(cwd, ".claude", "settings.json"));
+    const command: string = settings.hooks.SessionStart[0].hooks[0].command;
+    expect(command).toStartWith("bun ");
+    expect(command).toEndWith(" orient --client claude-code-hook");
+    // Claude Code runs hooks through Git Bash on Windows, which strips backslashes.
+    expect(command).not.toContain("\\");
+    expect(command).toContain(bundle.replaceAll("\\", "/"));
+  });
+});

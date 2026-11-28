@@ -1,0 +1,36 @@
+{
+  "name": "construkt",
+  "version": "0.2.0",
+  "description": "MCP server that tells an agent where it is running: machine, load, reachable hosts, user and local time.",
+  "type": "module",
+  "private": true,
+  "repository": "github:instruktlabs/construkt",
+  "bin": {
+    "construkt": "dist/construkt.mjs"
+  },
+  "files": [
+    "dist/construkt.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "bun build src/cli.ts --target node --outfile dist/construkt.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "bun run build && bun test",
+    "check": "bun run typecheck && bun run lint && bun run test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@decimalturn/toml-patch": "^3.3.4",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/bun": "^1.4.5",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "zod": "^4.2.0"
+  }
+}

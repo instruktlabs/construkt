@@ -1,0 +1,385 @@
+/**
+ * `construkt install <harness>`: register the MCP server and copy the setup skill.
+ *
+ * Each harness is handled the least invasive way available:
+ *
+ * - Where the harness has its own `mcp add` command (Claude Code, Codex, OpenCode),
+ *   that command is used, so the harness writes its own config in its own format.
+ * - Otherwise one key is merged into the harness's JSON file. Everything else in
+ *   the file is kept, a `.bak` copy is written first, and a file that is not plain
+ *   JSON (comments, for example) is left alone and the snippet is printed instead.
+ *
+ * `--dry-run` builds the same plan and prints it without touching anything.
+ */
+
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { which as findOnPath, ok, type Runner, run } from "./proc.ts";
+import { NAME, SKILL, skillText } from "./server.ts";
+
+export const HARNESSES = [
+  "claude-code",
+  "codex",
+  "gemini",
+  "antigravity",
+  "cursor",
+  "vscode",
+  "opencode",
+] as const;
+export const RUNTIMES = ["bun", "node"] as const;
+export const BUNDLE = "construkt.mjs";
+const HOOK_MATCHER = "startup|resume|clear|compact";
+const HOOK_MARKER = "construkt";
+
+/** The install could not be done. The message says what to do by hand. */
+export class InstallError extends Error {}
+
+export interface Step {
+  describe: string;
+  apply: () => Promise<string | undefined> | string | undefined;
+}
+
+type Json = Record<string, unknown>;
+type Which = (name: string) => string | undefined;
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// ---------------------------------------------------------------- the command
+
+export interface CommandOptions {
+  /** A checkout directory, a built bundle, or a package spec for bunx/npx. */
+  source?: string;
+  verb?: string;
+  /** "bun" or "node". Default: bun when it is on PATH, else node. */
+  runtime?: string;
+  /** Write paths with forward slashes, for command lines a harness passes to a shell. */
+  forShell?: boolean;
+  which?: Which;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function expandHome(path: string): string {
+  return path === "~" || /^~[\\/]/.test(path) ? join(os.homedir(), path.slice(1)) : path;
+}
+
+/** The bundle a local source points at, or undefined when the source is a package spec. */
+function localBundle(source: string): string | undefined {
+  const path = resolve(expandHome(source));
+  if (isDirectory(path)) {
+    const bundle = [join(path, "dist", BUNDLE), join(path, BUNDLE)].find(existsSync);
+    if (!bundle) {
+      throw new InstallError(`${path} has no dist/${BUNDLE}. Build it first with: bun run build`);
+    }
+    return bundle;
+  }
+  return existsSync(path) && /\.[cm]?js$/.test(path) ? path : undefined;
+}
+
+/**
+ * How a harness should launch construkt.
+ *
+ * No source: the published package, through bunx or npx. A checkout directory or
+ * a bundle file: that file, run directly. Anything else (a git URL, a pinned
+ * version): bunx or npx with that package spec.
+ *
+ * `forShell` is for command lines a harness passes to a shell, such as hooks.
+ * Claude Code runs hooks through Git Bash on Windows, which strips backslashes
+ * from an unquoted path, so the path is written with forward slashes.
+ */
+export function serverCommand(options: CommandOptions = {}): string[] {
+  const { source, verb = "serve", forShell = false, which = findOnPath } = options;
+  const runtime = options.runtime ?? (which("bun") ? "bun" : "node");
+  if (!(RUNTIMES as readonly string[]).includes(runtime)) {
+    throw new InstallError(`runtime must be one of: ${RUNTIMES.join(", ")}`);
+  }
+  const bundle = source ? localBundle(source) : undefined;
+  if (bundle) return [runtime, forShell ? bundle.replace(/\\/g, "/") : bundle, verb];
+
+  const spec = source ? ["--package", source, NAME] : [NAME];
+  if (runtime === "bun") return ["bunx", ...spec, verb];
+  // On Windows npx is a .cmd file, which most harnesses cannot start directly.
+  const npx = process.platform === "win32" ? ["cmd", "/c", "npx"] : ["npx"];
+  return [...npx, "-y", ...spec, verb];
+}
+
+/** Quote for display and for hook command lines; paths with spaces get double quotes. */
+function quote(arg: string): string {
+  if (arg.includes('"')) return `'${arg}'`;
+  return arg === "" || arg.includes(" ") ? `"${arg}"` : arg;
+}
+
+export function commandLine(argv: readonly string[]): string {
+  return argv.map(quote).join(" ");
+}
+
+// ------------------------------------------------------------------ json files
+
+function atomicWrite(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = join(dirname(path), `.${basename(path)}-${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(temp, text, "utf8");
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function loadJson(path: string, snippet: Json): Json {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8").replace(/^﻿/, "");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  if (!text.trim()) return {};
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new InstallError(
+      `${path} is not plain JSON (${(error as Error).message}), so it was left ` +
+        `untouched. Add this to it by hand:\n${JSON.stringify(snippet, null, 2)}`,
+    );
+  }
+  if (!isObject(data))
+    throw new InstallError(`${path} does not hold a JSON object; left untouched.`);
+  return data;
+}
+
+function backup(path: string): void {
+  if (existsSync(path)) copyFileSync(path, `${path}.bak`);
+}
+
+function writeJson(path: string, data: Json): void {
+  backup(path);
+  atomicWrite(path, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+/** Set data[keys[0]]...[keys[-1]] = entry, keeping everything else. */
+export function mergeJsonEntry(path: string, keys: string[], entry: Json): string {
+  const snippet = keys.reduceRight<Json>((inner, key) => ({ [key]: inner }), entry);
+  const data = loadJson(path, snippet);
+  let node = data;
+  for (const key of keys.slice(0, -1)) {
+    node[key] ??= {};
+    const child = node[key];
+    if (!isObject(child))
+      throw new InstallError(`${path}: "${key}" is not an object; left untouched.`);
+    node = child;
+  }
+  const last = keys[keys.length - 1]!;
+  const before = node[last];
+  if (isDeepStrictEqual(before, entry)) return `${path}: already up to date`;
+  node[last] = entry;
+  writeJson(path, data);
+  return `${path}: ${before === undefined ? "added" : "updated"} ${keys.join(".")}`;
+}
+
+/** Append a Claude Code SessionStart hook that prints the snapshot into context. */
+export function addSessionHook(path: string, command: string): string {
+  const hook = { type: "command", command, timeout: 20 };
+  const group = { matcher: HOOK_MATCHER, hooks: [hook] };
+  const data = loadJson(path, { hooks: { SessionStart: [group] } });
+  data.hooks ??= {};
+  const hooks = data.hooks;
+  if (!isObject(hooks))
+    throw new InstallError(`${path}: "hooks" is not an object; left untouched.`);
+  hooks.SessionStart ??= [];
+  const groups = hooks.SessionStart;
+  if (!Array.isArray(groups)) {
+    throw new InstallError(`${path}: "hooks.SessionStart" is not a list; left untouched.`);
+  }
+  for (const existing of groups) {
+    const items = isObject(existing) && Array.isArray(existing.hooks) ? existing.hooks : [];
+    for (const item of items) {
+      if (!isObject(item)) continue;
+      const line = String(item.command ?? "");
+      // Matches this version's command and the ones earlier versions wrote.
+      if (!line.includes(HOOK_MARKER) || !/\borient\b/.test(line)) continue;
+      if (line === command) return `${path}: SessionStart hook already present`;
+      item.command = command;
+      writeJson(path, data);
+      return `${path}: updated the SessionStart hook`;
+    }
+  }
+  groups.push(group);
+  writeJson(path, data);
+  return `${path}: added a SessionStart hook`;
+}
+
+// ----------------------------------------------------------------------- skill
+
+/** Write the bundled skill into a harness's skills directory. */
+export function copySkill(destRoot: string): string {
+  const target = join(destRoot, SKILL);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "SKILL.md"), skillText(), "utf8");
+  return `${target}: skill copied`;
+}
+
+// ------------------------------------------------------------------ harnesses
+
+export interface PlanOptions {
+  scope?: string;
+  source?: string;
+  runtime?: string;
+  hook?: boolean;
+  skill?: boolean;
+  home?: string;
+  cwd?: string;
+  runner?: Runner;
+  which?: Which;
+}
+
+/** The ordered steps an install would take. Nothing is done until a step is applied. */
+export function plan(harness: string, options: PlanOptions = {}): Step[] {
+  const { scope = "user", source, runtime, hook = false, skill = true } = options;
+  const { runner = run, which = findOnPath } = options;
+  if (!(HARNESSES as readonly string[]).includes(harness)) {
+    throw new InstallError(`unknown harness "${harness}". Choose from: ${HARNESSES.join(", ")}`);
+  }
+  if (scope !== "user" && scope !== "project") {
+    throw new InstallError('scope must be "user" or "project"');
+  }
+  const home = options.home ?? os.homedir();
+  const cwd = options.cwd ?? process.cwd();
+  const user = scope === "user";
+  const base = user ? home : cwd;
+  const argv = serverCommand({ source, runtime, which });
+  const [command, ...args] = argv as [string, ...string[]];
+  const stdio = { type: "stdio", command, args };
+  const bare = { command, args };
+  let skillRoot = join(base, ".agents", "skills");
+  const steps: Step[] = [];
+
+  const cli = async (cmd: string[], what: string, timeoutS = 60): Promise<string> => {
+    const binary = which(cmd[0]!);
+    if (!binary) {
+      throw new InstallError(
+        `\`${cmd[0]}\` is not on PATH. Run this yourself: ${commandLine(cmd)}`,
+      );
+    }
+    const result = await runner([binary, ...cmd.slice(1)], { timeoutS });
+    if (!ok(result)) {
+      const detail = (result.err || result.out).trim().split(/\r?\n/).filter(Boolean).pop();
+      throw new InstallError(`${what} failed: ${detail ?? `exit ${result.code}`}`);
+    }
+    return `${what}: done`;
+  };
+  const cliHas = async (cmd: string[]): Promise<boolean> => {
+    const binary = which(cmd[0]!);
+    return Boolean(binary) && ok(await runner([binary!, ...cmd.slice(1)], { timeoutS: 30 }));
+  };
+  const jsonStep = (path: string, keys: string[], entry: Json) => {
+    steps.push({
+      describe: `set ${keys.join(".")} in ${path} to ${JSON.stringify(entry)}`,
+      apply: () => mergeJsonEntry(path, keys, entry),
+    });
+  };
+
+  if (harness === "claude-code") {
+    skillRoot = join(base, ".claude", "skills");
+    if (user) {
+      const add = ["claude", "mcp", "add-json", "--scope", "user", NAME, JSON.stringify(stdio)];
+      steps.push({
+        describe: `run: ${commandLine(add)}`,
+        apply: async () => {
+          if (await cliHas(["claude", "mcp", "get", NAME])) {
+            await cli(["claude", "mcp", "remove", "--scope", "user", NAME], "remove the old entry");
+          }
+          return cli(add, "claude mcp add-json");
+        },
+      });
+    } else {
+      jsonStep(join(cwd, ".mcp.json"), ["mcpServers", NAME], stdio);
+    }
+    if (hook) {
+      const settings = join(base, ".claude", "settings.json");
+      const orient = serverCommand({ source, runtime, which, verb: "orient", forShell: true });
+      const line = commandLine([...orient, "--client", "claude-code-hook"]);
+      steps.push({
+        describe: `add a SessionStart hook to ${settings} that runs: ${line}`,
+        apply: () => addSessionHook(settings, line),
+      });
+    }
+  } else if (hook) {
+    throw new InstallError("--hook is only supported for claude-code");
+  }
+
+  if (harness === "codex") {
+    if (!user) throw new InstallError("codex has no project-level MCP config; use --scope user");
+    const add = ["codex", "mcp", "add", NAME, "--", ...argv];
+    steps.push({
+      describe: `run: ${commandLine(add)}`,
+      apply: async () => {
+        // Codex rewrites its whole config file when it adds a server (key order
+        // and number formats in other entries change), so keep a copy first.
+        backup(join(home, ".codex", "config.toml"));
+        if (await cliHas(["codex", "mcp", "get", NAME])) {
+          await cli(["codex", "mcp", "remove", NAME], "remove the old entry");
+        }
+        return cli(add, "codex mcp add");
+      },
+    });
+  } else if (harness === "opencode") {
+    const add = ["opencode", "mcp", "add", ...(user ? ["--global"] : []), NAME, "--", ...argv];
+    steps.push({ describe: `run: ${commandLine(add)}`, apply: () => cli(add, "opencode mcp add") });
+  } else if (harness === "gemini") {
+    jsonStep(join(base, ".gemini", "settings.json"), ["mcpServers", NAME], bare);
+  } else if (harness === "antigravity") {
+    if (!user) throw new InstallError("antigravity is configured per user; use --scope user");
+    jsonStep(join(home, ".gemini", "config", "mcp_config.json"), ["mcpServers", NAME], bare);
+    skillRoot = join(home, ".gemini", "config", "skills");
+  } else if (harness === "cursor") {
+    jsonStep(join(base, ".cursor", "mcp.json"), ["mcpServers", NAME], stdio);
+  } else if (harness === "vscode") {
+    if (user) {
+      const entry = { ...stdio, tools: ["*"] };
+      jsonStep(join(home, ".copilot", "mcp-config.json"), ["mcpServers", NAME], entry);
+    } else {
+      jsonStep(join(cwd, ".vscode", "mcp.json"), ["servers", NAME], stdio);
+    }
+  }
+
+  if (skill) {
+    steps.push({
+      describe: `copy the ${SKILL} skill to ${join(skillRoot, SKILL)}`,
+      apply: () => copySkill(skillRoot),
+    });
+  }
+  return steps;
+}
+
+/** Run (or with dryRun, only describe) the install. Returns report lines. */
+export async function install(
+  harness: string,
+  options: PlanOptions & { dryRun?: boolean } = {},
+): Promise<string[]> {
+  const steps = plan(harness, options);
+  if (options.dryRun) return steps.map((step) => `would ${step.describe}`);
+  const report: string[] = [];
+  for (const step of steps) report.push((await step.apply()) ?? step.describe);
+  return report;
+}

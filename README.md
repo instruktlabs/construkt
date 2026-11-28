@@ -29,9 +29,20 @@ history: 3 calls in the last 24h
   prev: 2026-11-27 23:40 EST from codex
 ```
 
-Status: in development and not yet on PyPI. Until it is, install from a checkout
+Status: in development and not yet on npm. Until it is, install from a checkout
 with `--from` (below). [docs/harness-matrix.md](docs/harness-matrix.md) records
 what has been verified in each harness.
+
+## Requirements
+
+[Bun](https://bun.sh) 1.4 or later, or Node 22.13 or later. Nothing else: the
+server is one bundled file, `dist/construkt.mjs`, with no runtime dependencies.
+Bun is recommended because `bunx` starts a package in about 0.2 s where `npx`
+takes over a second.
+
+The protocol is handled by the official MCP TypeScript SDK
+(`@modelcontextprotocol/server`), which speaks both the handshake revisions and
+2026-07-28. The server answers its first request about 0.2 s after it is started.
 
 ## Tools
 
@@ -43,7 +54,9 @@ what has been verified in each harness.
 | `probe_host` | Tests whether a host is reachable over ssh before it is added. | No |
 
 Every result is plain text. A value that cannot be measured is left out with a
-reason; nothing is guessed.
+reason; nothing is guessed. The zone abbreviation in the first line (`EST`) is
+printed where the runtime knows an English one; elsewhere only the UTC offset
+is shown.
 
 ## Install into a harness
 
@@ -56,8 +69,13 @@ construkt install cursor
 
 Also `gemini`, `antigravity` and `vscode`. Options:
 
-- `--from <dir | git URL | version>` launches from somewhere other than PyPI.
-  From a checkout: `uv run construkt install claude-code --from .`
+- `--from <dir | file | package spec>` launches from somewhere other than the
+  published package: a checkout (its `dist/construkt.mjs` is run directly), a
+  built bundle, or a spec that `bunx` and `npx` accept.
+  From a checkout: `bun run build`, then
+  `bun dist/construkt.mjs install claude-code --from .`
+- `--runtime bun|node` picks what runs it. The default is Bun when it is on
+  `PATH`, otherwise Node.
 - `--scope project` writes project-level config where the harness has one.
 - `--hook` (Claude Code) adds a SessionStart hook that puts the snapshot in
   context before the first turn.
@@ -128,7 +146,12 @@ lock = false                   # true disables config_set
 ## Development
 
 ```
-uv sync
-uv run pytest
-uv run ruff check .
+bun install
+bun run check        # types, lint, build, tests
+bun run build        # writes dist/construkt.mjs
+bun test tests/render.test.ts
 ```
+
+The sources use only `node:` APIs, so the same file runs on Node and on Bun. The
+tests run under `bun test`; `tests/bundle.test.ts` then starts the built file on
+both runtimes and talks to it with the official MCP client in both protocol eras.
