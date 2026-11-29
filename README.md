@@ -46,11 +46,13 @@ People who have lost touch with reality are told to go touch grass. Agents need
 to touch metal.
 
 ```
-bunx construkt install claude-code      # or: npx -y construkt install claude-code
+bunx @instruktlabs/construkt install claude-code
 ```
 
-That registers the server with the harness (other harnesses below), and the
-harness then starts it from the npm package by itself.
+or `npx -y @instruktlabs/construkt install claude-code` with Node. That registers
+the server with the harness (other harnesses below), and the harness then starts
+it from the npm package, [`@instruktlabs/construkt`](https://www.npmjs.com/package/@instruktlabs/construkt),
+by itself.
 [docs/harness-matrix.md](docs/harness-matrix.md) records what has been verified
 in each harness,
 [docs/platforms.md](docs/platforms.md) what it does on Windows, Linux, macOS,
@@ -123,21 +125,21 @@ registered. Each provider's details are in [docs/platforms.md](docs/platforms.md
 ## Install into a harness
 
 ```
-bunx construkt install claude-code
-bunx construkt install codex
-bunx construkt install opencode
-bunx construkt install cursor
+bunx @instruktlabs/construkt install claude-code
+bunx @instruktlabs/construkt install codex
+bunx @instruktlabs/construkt install opencode
+bunx @instruktlabs/construkt install cursor
 ```
 
 Also `antigravity`, `cline`, `gemini` and `vscode`. With Node, use
-`npx -y construkt` in place of `bunx construkt`. The harness is set to start
-`bunx construkt serve` (or `npx -y construkt serve`), so nothing is installed
-globally. Options:
+`npx -y @instruktlabs/construkt` in place of `bunx @instruktlabs/construkt`. The
+harness is set to start `bunx @instruktlabs/construkt serve` (or the `npx` form),
+so nothing is installed globally. Options:
 
 - `--from <dir | file | package spec>` launches from somewhere other than the
   published package: a checkout (its `dist/construkt.mjs` is run directly), a
-  built bundle, or a spec that `bunx` and `npx` accept, such as `construkt@0.1.0`
-  to pin a version.
+  built bundle, or a spec that `bunx` and `npx` accept, such as
+  `@instruktlabs/construkt@0.1.0` to pin a version.
   From a checkout: `bun run build`, then
   `bun dist/construkt.mjs install claude-code --from .`
 - `--runtime bun|node` picks what runs it. The default is Bun when it is on
@@ -163,6 +165,10 @@ a `.bak` copy first. The `construkt-setup` skill is copied into the harness's
 skills folder and is also served over MCP.
 
 ## Command line
+
+The package's command is `construkt`. Run it through `bunx @instruktlabs/construkt`
+or `npx -y @instruktlabs/construkt`, or put it on `PATH` with
+`npm install -g @instruktlabs/construkt`.
 
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot

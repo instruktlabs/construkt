@@ -131,9 +131,8 @@ What changes there, and what construkt does about it:
   unreachable. `discover` finds nothing, since there is no ssh config.
 - **Use Node there, from npm.** Claude Code's documentation warns that Bun fetches
   packages badly through its proxy, so a repository meant for cloud sessions
-  should register `npx -y construkt serve` (`install claude-code --scope project
-  --runtime node`). That needs construkt to be on npm, which it is not yet; until
-  then a cloud session can only run a bundle that is committed to the repository.
+  should register `npx -y @instruktlabs/construkt serve` (`install claude-code
+  --scope project --runtime node`), or commit a bundle and register that.
 - **Node version:** construkt needs 22.13 or later. Claude Code's VM has "Node 22"
   without a minor version given. On an older Node the server still starts and only
   the call log is missing; this has not been tried.
