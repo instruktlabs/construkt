@@ -459,7 +459,7 @@ function tomlString(value: string): string {
   return value.includes("'") ? JSON.stringify(value) : `'${value}'`;
 }
 
-const READ_ONLY_TOOLS = ["orient", "discover", "config_get", "probe_host"].map(
+const READ_ONLY_TOOLS = ["orient", "discover", "config_get", "probe_host", "walltime"].map(
   (tool) => `mcp__${NAME}__${tool}`,
 );
 const SHELL_TOOLS = ["Bash", "PowerShell", "Read", "Glob", "Grep"];
@@ -559,7 +559,7 @@ export function buildPlan(
       isolationNotes.push(
         "your sign-in is kept",
         "user config and rules are ignored, so no user-level MCP server is loaded",
-        "whether skills in ~/.agents/skills are still listed was not observed",
+        "skills in ~/.agents/skills are still listed (seen 2026-11-29: the agent opened one)",
         withServer
           ? "the server alone is tested, defined on the command line"
           : "no construkt server",

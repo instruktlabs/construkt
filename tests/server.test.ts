@@ -7,7 +7,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -112,7 +119,11 @@ describe.each(ERAS)("%s connection", (mode) => {
       "detail",
       "format",
       "fresh",
+      "note",
+      "project",
       "sections",
+      "state",
+      "task",
     ]);
     expect(orient.inputSchema.required ?? []).toEqual([]);
   });
@@ -164,7 +175,7 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(calls).toEqual([[["time"], "text", "test-harness"]]);
   });
 
-  test("all five tools are text only and only config_set writes", async () => {
+  test("all six tools are text only and only config_set writes", async () => {
     const client = await connect(mode);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
@@ -173,6 +184,7 @@ describe.each(ERAS)("%s connection", (mode) => {
       "config_get",
       "config_set",
       "probe_host",
+      "walltime",
     ]);
     expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
     expect(tools.map((tool) => tool.annotations?.readOnlyHint)).toEqual([
@@ -181,7 +193,12 @@ describe.each(ERAS)("%s connection", (mode) => {
       true,
       false,
       true,
+      true,
     ]);
+    // Only orient is loaded up front; the lookup costs nothing until it is wanted.
+    expect(tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"]).map((t) => t.name)).toEqual(
+      ["orient"],
+    );
     expect(tools.every((tool) => (tool.description ?? "").length < 4096)).toBe(true);
     expect(INSTRUCTIONS.length).toBeLessThan(512);
     const configSet = tools[3]!;
@@ -321,6 +338,83 @@ describe.each(ERAS)("%s connection", (mode) => {
     await call(client, "orient", { sections: ["time"] });
     const second = (await call(client, "orient", { sections: ["history"] })).text;
     expect(second).toContain("from test-harness (claude-opus-5.5, session 348d1c5f)");
+  });
+
+  test("orient clocks a task from start to done and the walltime tool finds it", async () => {
+    const client = await connect(mode, { instance: "proc-test" });
+    const say = async (name: string, args: Record<string, unknown>) =>
+      (await call(client, name, args)).text;
+    const task = { sections: ["time"], task: "release build", project: "demo" };
+
+    const started = await say("orient", { ...task, state: "start", note: "compiling" });
+    expect(started).toContain("\n\nwalltime: demo - nothing clocked before\n  now: release build");
+    expect(started).toContain("(0s ago) - compiling");
+    const checked = await say("orient", { ...task, note: "packaging" });
+    expect(checked).toContain(" - packaging");
+    const done = await say("orient", { ...task, state: "done" });
+    expect(done).toMatch(/\n {2}done: release build - took \d+s, started \d{4}-/);
+    expect(done).not.toContain("now:");
+
+    // A plain orient shows it as past work; the tool lists each run.
+    expect(await say("orient", { sections: ["walltime"], project: "demo" })).toMatch(
+      /^walltime: demo - 1 task clocked by agents, times are rough\n {2}past: release build - \d+s, done /,
+    );
+    const lookup = await say("walltime", { task: "BUILD", project: "demo" });
+    expect(lookup).toMatch(/^walltime: demo - "build" matches 1 task, 1 run, clocked by agents/);
+    expect(lookup).toMatch(/\n {4}\d{4}-.* - \d+s - test-harness - packaging$/);
+    expect(await say("walltime", { project: "elsewhere" })).toBe(
+      "walltime: elsewhere - nothing clocked yet; pass task to orient with state start when " +
+        "work begins, then done\nother projects: demo (1 task)",
+    );
+
+    // Seen in a dogfood run: an agent named the task, with no state, only to see its times.
+    const looked = await say("orient", task);
+    expect(looked).toContain("\n  past: release build - ");
+    expect(looked).not.toContain("now:");
+    expect(looked).not.toContain("note:");
+    expect(await say("orient", { ...task, state: "done" })).toContain(
+      'note: walltime: no open run of "release build" to finish',
+    );
+    // A progress note says what it meant to do and how.
+    expect(await say("orient", { ...task, note: "tests" })).toContain(
+      'note: walltime: no open run of "release build"; pass state start to begin timing it',
+    );
+  });
+
+  test("state without a task, or done with nothing open, is a note and not a failure", async () => {
+    const client = await connect(mode, { instance: "proc-test" });
+    const stray = (await call(client, "orient", { sections: ["time"], state: "done" })).text;
+    expect(stray).toContain("note: walltime: state and note only apply with task; ignored");
+    const unmatched = await call(client, "orient", {
+      sections: ["time"],
+      task: "never started",
+      state: "done",
+      project: "demo",
+    });
+    expect(unmatched.isError).toBe(false);
+    expect(unmatched.text).toContain(
+      'note: walltime: no open run of "never started" to finish; nothing was recorded',
+    );
+  });
+
+  test("the working directory a hook reports decides the project", async () => {
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(
+      join(repo, ".git", "config"),
+      '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:someone/hooked-repo.git\n',
+    );
+    const store = new Store(join(dir, "bridge.db"));
+    store.recordPendingContext(new Date(), {
+      client: "test-harness",
+      session: "348d1c5f-4185-4e04-90cf-e8f07a32eaab",
+      cwd: join(repo, "src"),
+    });
+    const client = await connect(mode, { store });
+    const text = (
+      await call(client, "orient", { sections: ["time"], task: "lint", state: "start" })
+    ).text;
+    expect(text).toContain("walltime: hooked-repo - nothing clocked before\n  now: lint");
   });
 
   test("a call with malformed arguments is refused, not guessed at", async () => {

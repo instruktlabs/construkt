@@ -254,6 +254,7 @@ test("sections keep fixed order and ignore unknown names", () => {
     "storage",
     "user",
     "history",
+    "walltime",
   ]);
 });
 

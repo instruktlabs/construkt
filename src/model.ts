@@ -10,7 +10,15 @@ import type { Place } from "./place.ts";
 
 export type { Place };
 
-export const SECTIONS = ["time", "env", "remotes", "storage", "user", "history"] as const;
+export const SECTIONS = [
+  "time",
+  "env",
+  "remotes",
+  "storage",
+  "user",
+  "history",
+  "walltime",
+] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export interface TimeInfo {
@@ -139,6 +147,71 @@ export interface History {
   note?: string;
 }
 
+/**
+ * One run of a task an agent named in orient: from the call that opened it to
+ * the call that said it was done. Times are UTC ISO.
+ */
+export interface TaskRun {
+  project?: string;
+  task: string;
+  started: string;
+  ended?: string;
+  took_s?: number;
+  /** Seconds since `started`, for a run that is still open. */
+  age_s?: number;
+  /** The latest one-line note; shown only to the caller that wrote it and in lookups. */
+  note?: string;
+  client?: string;
+  model?: string;
+  /** Finished runs of this task kept, and their median, when there is more than one. */
+  runs?: number;
+  median_s?: number;
+}
+
+/** What the finished runs of one task took. Median, min and max cover the last 20. */
+export interface TaskStat {
+  project?: string;
+  task: string;
+  runs: number;
+  median_s: number;
+  min_s: number;
+  max_s: number;
+  /** UTC ISO time the latest run ended. */
+  last: string;
+}
+
+/** The walltime section: this caller's open tasks and what earlier ones took. */
+export interface Walltime {
+  /** The project this call was filed under; undefined means every project. */
+  project?: string;
+  /** Distinct tasks with a finished run, in this project. */
+  tasks: number;
+  open: TaskRun[];
+  /** The run this call closed. */
+  finished?: TaskRun;
+  recent: TaskRun[];
+  /** Earlier runs of the task this call named, when they are not among `recent`. */
+  same?: TaskStat;
+  note?: string;
+}
+
+/** One task in a lookup, with its runs when the lookup named a task. */
+export interface TaskSummary extends TaskStat {
+  list?: TaskRun[];
+}
+
+/** What the walltime tool returns. */
+export interface WalltimeReport {
+  project?: string;
+  match?: string;
+  tasks: TaskSummary[];
+  /** Matching tasks and runs in scope, including any not listed. */
+  total_tasks: number;
+  total_runs: number;
+  /** Other projects with matching tasks, when the scope is one project. */
+  others: { project: string; tasks: number }[];
+}
+
 export interface Snapshot {
   time?: TimeInfo;
   env?: Env;
@@ -146,6 +219,7 @@ export interface Snapshot {
   storage?: Storage[];
   user?: User;
   history?: History;
+  walltime?: Walltime;
   configured: boolean;
   /** The machine is made for this session and discarded after it, so a config written here is lost. */
   ephemeral?: boolean;

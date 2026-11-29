@@ -51,6 +51,17 @@ function childEnv(): Record<string, string> {
   }
   env.CONSTRUKT_CONFIG = join(dir, "config.toml");
   env.CONSTRUKT_STATE = join(dir, "history.db");
+  // A harness running these tests puts its own session id here; the server would adopt it.
+  for (const key of [
+    "CONSTRUKT_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "COPILOT_AGENT_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+    "GEMINI_SESSION_ID",
+  ]) {
+    delete env[key];
+  }
   return env;
 }
 
@@ -180,6 +191,7 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
         "config_get",
         "config_set",
         "probe_host",
+        "walltime",
       ]);
       expect(tools[0]!._meta?.["anthropic/alwaysLoad"]).toBe(true);
       expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
@@ -206,6 +218,24 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
 
       const data = JSON.parse(await call(client, "orient", { sections: ["time"], format: "json" }));
       expect(Object.keys(data)).toEqual(["time", "configured", "notes"]);
+
+      // The client sends no session id, so the server process owns the run.
+      const started = await call(client, "orient", {
+        sections: ["time"],
+        task: "Bundle Build",
+        state: "start",
+      });
+      expect(started).toContain("walltime: all projects (not in a repository) - nothing clocked");
+      expect(started).toMatch(/\n {2}now: Bundle Build - started .* \(0s ago\)/);
+      const done = await call(client, "orient", {
+        sections: ["time"],
+        task: "bundle build",
+        state: "done",
+      });
+      expect(done).toMatch(/\n {2}done: bundle build - took \d+s, started /);
+      expect(await call(client, "walltime", { task: "build" })).toMatch(
+        /^walltime: all projects - "build" matches 1 task, 1 run, .*\n {2}bundle build - \d+s, 1 run/,
+      );
 
       const { prompts } = await client.listPrompts();
       expect(prompts.map((prompt) => prompt.name)).toEqual(["orient"]);
@@ -256,10 +286,22 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
         method: "tools/call",
         params: { name: "orient", arguments: { sections: ["history"] }, _meta: modernMeta },
       },
+      ...["start", "done"].map((state, index) => ({
+        jsonrpc: "2.0",
+        id: 4 + index,
+        method: "tools/call",
+        params: {
+          name: "orient",
+          arguments: { sections: ["time"], task: "wire build", state },
+          _meta: modernMeta,
+        },
+      })),
     ]);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
-    const [discover, first, second] = run.replies as { result: Record<string, unknown> }[];
+    const [discover, first, second, , finished] = run.replies as {
+      result: Record<string, unknown>;
+    }[];
     expect(JSON.stringify(discover!.result)).toContain(MODERN);
     const text = (reply: { result: Record<string, unknown> }) =>
       (reply.result.content as { text: string }[])[0]!.text;
@@ -267,6 +309,8 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
     expect(text(first!)).toStartWith("orient - ");
     // The client named itself only in the request's _meta, and the log has it.
     expect(text(second!)).toMatch(/history: 1 call in the last 24h\n {2}last: .* from raw-wire/);
+    // Each request of this era may get its own built server; the run still belongs to the process.
+    expect(text(finished!)).toMatch(/\n {2}done: wire build - took \d+s/);
   }, 30_000);
 
   it("prints the same snapshot from the command line", async () => {
@@ -292,6 +336,25 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
 
     const again = await runBundle(runtime, ["orient", "-s", "history", "--no-log"]);
     expect(again.out).toContain("history: 1 call in the last 24h");
+  }, 30_000);
+
+  it("clocks a task across command-line calls and looks it up", async () => {
+    const task = ["orient", "-s", "time", "--task", "cli build", "--project", "demo"];
+    const start = await runBundle(runtime, [...task, "--state", "start", "--note", "compiling"]);
+    expect(start.out).toMatch(
+      /\nwalltime: demo - nothing clocked before\n {2}now: cli build - .* - compiling/,
+    );
+    const done = await runBundle(runtime, [...task, "--state", "done"]);
+    expect(done.out).toMatch(/\n {2}done: cli build - took \d+s, started /);
+    const bad = await runBundle(runtime, [...task, "--state", "finish"]);
+    expect([bad.code, bad.err.trim()]).toEqual([2, "--state must be one of: start, done, drop"]);
+
+    const lookup = await runBundle(runtime, ["walltime", "build", "--project", "demo"]);
+    expect(lookup.code).toBe(0);
+    expect(lookup.out).toMatch(/^walltime: demo - "build" matches 1 task, 1 run, /);
+    expect(lookup.out).toMatch(/\n {4}\d{4}-\d\d-\d\d \d\d:\d\d .* - \d+s - cli - compiling\n?$/);
+    const elsewhere = await runBundle(runtime, ["walltime"]);
+    expect(elsewhere.out).toContain("walltime: all projects - 1 task, 1 run");
   }, 30_000);
 
   it("edits and shows the config from the command line", async () => {

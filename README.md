@@ -36,6 +36,10 @@ user: Matthew
 history: 3 calls in the last 24h
   last: 2026-11-28 09:15 EST (2h 27m ago) from claude-code
   prev: 2026-11-27 23:40 EST from codex
+
+walltime: construkt - 9 tasks clocked by agents, times are rough
+  now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
+  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)
 ```
 
 ## Why
@@ -55,7 +59,9 @@ Among other things:
 
 - **Wall-time estimates.** Before a long build, test run or encode, an agent can
   base its estimate on this machine's cores, its current load and the memory
-  free, and say whether a busy machine is worth waiting for.
+  free, and say whether a busy machine is worth waiting for. Where agents have
+  clocked the same work before ([Clocking work](#clocking-work)), it can also
+  see how long that took here, and how long ago its own task started.
 - **Benchmarking workflows.** A timing means little without the machine it ran
   on and how busy that machine was. One `orient` call gives both, so a benchmark
   can record them next to its numbers, or wait for a quiet moment to measure.
@@ -103,11 +109,12 @@ The protocol is handled by the official MCP TypeScript SDK
 
 | Tool | What it does | Changes state |
 |---|---|---|
-| `orient` | Returns the snapshot. `sections` narrows it; `format="json"` returns JSON text; `fresh` re-checks hosts and storage now instead of using kept answers; `detail` gives every disk its own line with free space, and each host and storage target all its figures. | Appends one log row |
+| `orient` | Returns the snapshot. `sections` narrows it; `format="json"` returns JSON text; `fresh` re-checks hosts and storage now instead of using kept answers; `detail` gives every disk its own line with free space, and each host and storage target all its figures. `task`, `state`, `note` and `project` clock a piece of work ([Clocking work](#clocking-work)). | Appends one log row, and with `task` updates one task row |
 | `discover` | With no arguments, lists the machines and cloud storage this user already has set up, from their ssh config, Tailscale and rclone, contacting nothing. With `hosts` or `storage`, tests those and returns the one change that adds everything that answered. | No |
 | `config_get` | Shows the config file, its path and the keys that can be set. | No |
 | `config_set` | Validates a set of changes and writes them. | Yes |
 | `probe_host` | Tests whether one host is reachable over ssh before it is added. | No |
+| `walltime` | Lists the clocked tasks of a project with their median times; with `task`, every run of the tasks whose name contains it. `project="all"` looks across projects. | No |
 
 What a call costs depends on the section. The machine's own figures are measured
 every call (about 0.25 s). Each reachable host and storage target costs a network
@@ -117,7 +124,46 @@ figures, such as before copying 200 GB to a drive, passes `fresh` to pay for a n
 one; `sections` leaves out what it does not need at all.
 
 Every result is plain text. A value that cannot be measured is left out with a
-reason; nothing is guessed. The zone abbreviation in the first line (`EST`) is
+reason; nothing is guessed.
+
+### Clocking work
+
+An agent has no sense of how long it has been working, or of how long a build
+took the last time. When it calls `orient` as a task or workflow starts and
+again when it ends, naming it each time, construkt keeps the times:
+
+```
+orient({task: "release build", state: "start", note: "compiling", sections: ["time"]})
+orient({task: "release build", note: "packaging", sections: ["time"]})   # a check-in
+orient({task: "release build", state: "done", sections: ["time"]})
+```
+
+- **The walltime section** shows the caller's open tasks with when each began,
+  the run it just finished, and the latest finished runs in this project with
+  their median. Passing `task` adds the section whatever `sections` says.
+- **`state`** is `start` (the only thing that starts the clock), `done` (records
+  the time it took) or `drop` (a run that should not count, such as a build that
+  failed at once). Without it, the call checks in on a run already started, and
+  otherwise only shows what that task took before: naming a task to look it up
+  never starts a clock.
+- **Times are rough.** A time runs from one `orient` call to another, so it
+  includes the agent's own pauses, and only work an agent chose to clock is
+  there. Nothing requires an agent to do it; the record builds up as they do.
+- **Projects.** Each task is filed under the repository the agent works in,
+  read from its `.git` (the `origin` name, else the folder; a linked worktree
+  counts as its repository). The working directory comes from the `--hook`
+  context where it is installed, otherwise from the server's own. The section
+  names the project, and `project` overrides it. Outside a repository, tasks
+  are filed under no project and the section covers every project.
+- **Whose task.** An open task belongs to the session that started it (the
+  harness's session id, else the server process). Finished times are shared by
+  every agent on the machine.
+- **Looking back.** The `walltime` tool, or `construkt walltime build`, lists
+  each run of the tasks whose name contains `build`, with when it started, how
+  long it took, the harness, and its last note.
+- Names and notes are cut to one line (64 and 120 characters), and every
+  header says they were clocked by agents, not set by the user. Open tasks
+  nobody has touched for a week are deleted without being counted. The zone abbreviation in the first line (`EST`) is
 printed where the runtime knows an English one; elsewhere only the UTC offset
 is shown.
 
@@ -201,6 +247,9 @@ or `npx -y @instruktlabs/construkt`, or put it on `PATH` with
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot
                  [--fresh] [--detail]      re-check now; the long form
+                 [--task <name>]           clock a task: --state start|done|drop,
+                                           --note <text>, --project <name>
+construkt walltime [task] [--project all]  what clocked tasks took; with a name, each run
 construkt discover [--test]                list machines and storage to add; --test tries them
 construkt probe <host>                     test a host over ssh
 construkt config show | path | set k=v     read or edit the config
@@ -250,6 +299,10 @@ notes = "Archive."
 [history]
 keep = 200                     # rows retained
 show = 2                       # rows printed by orient
+
+[walltime]
+keep = 500                     # finished task runs retained; 0 turns clocking off
+show = 3                       # finished runs printed by orient
 
 [server]
 lock = false                   # true disables config_set

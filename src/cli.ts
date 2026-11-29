@@ -14,10 +14,11 @@ import { Store } from "./history.ts";
 import { HARNESSES, HOOK_HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
 import { probeReport, SshProber } from "./remotes.ts";
 import { serve } from "./server.ts";
-import { orient } from "./snapshot.ts";
+import { orient, walltimeLookup } from "./snapshot.ts";
 import { StorageProber } from "./storage.ts";
 import { LocalSystem } from "./system.ts";
 import { VERSION } from "./version.ts";
+import { TASK_STATES } from "./walltime.ts";
 
 const USAGE = `usage: construkt <command> [options]
 
@@ -25,10 +26,15 @@ Tells an agent where it is running: machine, load, reachable hosts, user, date a
 
 commands:
   orient    print the snapshot
-              -s, --sections <list>  comma separated: time,env,remotes,storage,user,history
+              -s, --sections <list>  comma separated: time,env,remotes,storage,user,history,
+                                     walltime
               -f, --format <fmt>     text (default) or json
               --fresh                re-check hosts and storage instead of using kept answers
               --detail               every disk with free space, each host and target in full
+              --task <name>          the task or workflow to clock: start, check in on, finish
+              --state <state>        start, done or drop (default: check in)
+              --note <text>          one line on where the task stands
+              --project <name>       file the task under this project, not the detected one
               --client <name>        harness/client name in the invocation log (default: cli)
               --model <name>         active model name recorded in the invocation log
               --session <id>         session ID recorded in the invocation log
@@ -43,6 +49,10 @@ commands:
               --client <name>        harness name (claude-code, codex, cursor, gemini, ...)
               --model <name>         active model name (overrides stdin)
               --session <id>         active session ID (overrides stdin)
+  walltime [task]
+            how long clocked tasks took; with a name, every run of the tasks it matches
+              --project <name>       a project, or all (default: this repository's)
+              --limit <n>            at most this many tasks, or runs (default: 20)
   probe <host>
             test whether a host is reachable over ssh
               --timeout <seconds>    connect timeout (default: 5)
@@ -127,9 +137,16 @@ async function cmdOrient(args: string[]): Promise<number> {
     fresh: { type: "boolean", default: false },
     detail: { type: "boolean", default: false },
     "no-log": { type: "boolean", default: false },
+    task: { type: "string" },
+    state: { type: "string" },
+    note: { type: "string" },
+    project: { type: "string" },
   });
   if (values.format !== "text" && values.format !== "json") {
     throw new UsageError("--format must be text or json");
+  }
+  if (values.state !== undefined && !(TASK_STATES as readonly string[]).includes(values.state)) {
+    throw new UsageError(`--state must be one of: ${TASK_STATES.join(", ")}`);
   }
   if (values["hook-format"] !== "text" && values["hook-format"] !== "cursor") {
     throw new UsageError("--hook-format must be text or cursor");
@@ -155,6 +172,11 @@ async function cmdOrient(args: string[]): Promise<number> {
     fresh: values.fresh,
     detail: values.detail,
     record: !values["no-log"],
+    task: values.task,
+    state: values.state,
+    note: values.note,
+    project: values.project,
+    cwd: hook?.cwd,
   });
   print(
     values["hook-format"] === "cursor" ? JSON.stringify({ additional_context: output }) : output,
@@ -198,6 +220,26 @@ async function cmdHook(args: string[]): Promise<number> {
   }
   // An empty object: the hook only records, and never decides whether the tool may run.
   print("{}");
+  return 0;
+}
+
+function cmdWalltime(args: string[]): number {
+  const { values, positionals } = parse(
+    args,
+    { project: { type: "string" }, limit: { type: "string", default: "20" } },
+    true,
+  );
+  const limit = Number(values.limit);
+  if (positionals.length > 1 || !Number.isInteger(limit) || limit < 1) {
+    throw new UsageError("usage: construkt walltime [task] [--project <name|all>] [--limit <n>]");
+  }
+  print(
+    walltimeLookup(new Store(), loadConfig(), {
+      task: positionals[0],
+      project: values.project,
+      limit,
+    }),
+  );
   return 0;
 }
 
@@ -319,6 +361,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         return await cmdServe(rest);
       case "hook":
         return await cmdHook(rest);
+      case "walltime":
+        return cmdWalltime(rest);
       case "probe":
         return await cmdProbe(rest);
       case "discover":
