@@ -211,6 +211,8 @@ const INVALID_CHANGES: [label: string, changes: Record<string, unknown>, message
   ["unknown remote field", { "remotes.host.mini.colour": "red" }, "unknown field"],
   ["ssh option as host", { "remotes.host.mini.host": "-oProxyCommand=x" }, "ssh alias"],
   ["removing a missing remote", { "remotes.host.ghost": null }, "no remote named"],
+  ["prototype key", { toString: null }, "unknown key"],
+  ["control char in disks", { "env.disks": ["/\nbad"] }, "mount points"],
 ];
 
 for (const [label, changes, message] of INVALID_CHANGES) {
@@ -271,6 +273,20 @@ test("a single field creates a remote whose host defaults to its name", () => {
 test("control characters are stripped from notes", () => {
   applyChanges({ "env.notes": "ok\x1b[31m red\x00" }, path);
   expect(load(path).env_notes).toBe("ok[31m red");
+});
+
+test("null fields inside a remote or storage object are omitted instead of crashing TOML", () => {
+  applyChanges(
+    {
+      "remotes.host.mini": { host: "mini", notes: null },
+      "storage.remote.gdrive": { target: "gdrive:", notes: null },
+    },
+    path,
+  );
+  const cfg = load(path);
+  expect(cfg.problems).toEqual([]);
+  expect(cfg.hosts[0]).toMatchObject({ name: "mini", host: "mini", notes: "" });
+  expect(cfg.stores[0]).toMatchObject({ name: "gdrive", target: "gdrive:", notes: "" });
 });
 
 test("a failed write leaves no temp files", () => {

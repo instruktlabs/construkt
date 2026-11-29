@@ -47,7 +47,7 @@ try {
     own: true,
   });
   await step(
-    "orient, second call (node): kinds asked in the background now show",
+    "orient, second call (node): cached specs and kinds from specs.json",
     construkt("node", "orient", "-s", "env", "--no-log"),
     { own: true },
   );

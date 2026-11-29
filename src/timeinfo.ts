@@ -114,14 +114,14 @@ export function nowInfo(zoneName = "auto", now: Date = new Date()): TimeInfo {
   };
 }
 
-/** UTC ISO time -> '2026-11-27 22:10 EST' in the given zone. */
+/** UTC ISO time -> '2026-11-27 22:10 EST' (or UTC offset where no abbreviation exists). */
 export function formatStamp(isoUtc: string, zoneName = "auto"): string {
   const moment = new Date(isoUtc);
   if (Number.isNaN(moment.getTime())) return isoUtc;
   const zone = resolveZone(zoneName);
   const { date, time } = clock(moment, zone);
-  const label = zoneLabel(moment, zone);
-  return `${date} ${time.slice(0, 5)}${label ? ` ${label}` : ""}`;
+  const label = zoneLabel(moment, zone) || formatOffset(moment, zone);
+  return `${date} ${time.slice(0, 5)} ${label}`;
 }
 
 /** UTC ISO text with second precision that also sorts correctly as a string. */

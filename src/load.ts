@@ -19,7 +19,7 @@ const PSEUDO_FS = new Set([
 // (/etc/hostname, /etc/hosts, /etc/resolv.conf): files, not somewhere to write.
 // biome-ignore format: a compact list reads better
 const SKIP_MOUNT_PREFIXES = [
-  "/snap/", "/boot", "/run/", "/dev/", "/sys/", "/proc/", "/var/lib/docker/", "/etc/",
+  "/snap/", "/boot/", "/run/", "/dev/", "/sys/", "/proc/", "/var/lib/docker/", "/etc/",
 ];
 // A container's own root: an overlay on the host's disk, and where a job writes.
 const OVERLAY_FS = new Set(["overlay", "fuse.fuse-overlayfs"]);
@@ -115,7 +115,11 @@ export function mountTableFromProc(text: string): MountEntry[] {
     // A share is named host:/path or //host/share, so it is known by its filesystem.
     const real = device.startsWith("/") || NETWORK_FS.has(kind);
     if (!containerRoot && (PSEUDO_FS.has(kind) || !real)) continue;
-    if (SKIP_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix)) || seen.has(device)) {
+    if (
+      mount === "/boot" ||
+      SKIP_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix)) ||
+      seen.has(device)
+    ) {
       continue;
     }
     seen.add(device);
@@ -156,9 +160,11 @@ async function defaultMounts(): Promise<string[]> {
   return ["/"];
 }
 
-/** 'C:\' reads better as 'C:'. */
+/** 'C:\', 'c:/', 'c:' -> 'C:'. */
 function label(mount: string): string {
-  return process.platform === "win32" && /^[A-Za-z]:\\$/.test(mount) ? mount.slice(0, 2) : mount;
+  return process.platform === "win32" && /^[A-Za-z]:[\\/]?$/.test(mount)
+    ? mount.slice(0, 2).toUpperCase()
+    : mount;
 }
 
 /**

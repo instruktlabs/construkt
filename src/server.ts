@@ -33,7 +33,7 @@ export const INSTRUCTIONS =
 export const ORIENT_DESCRIPTION =
   "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks), " +
   "its current load, other machines and storage you can reach, who you are working for, and the " +
-  "current local time with timezone. Call once at the start of a session, before heavy " +
+  "current date, local time, and timezone. Call once at the start of a session, before heavy " +
   "compute or anything date-sensitive, and again after a long gap.";
 
 const DISCOVER_DESCRIPTION =
@@ -61,7 +61,7 @@ const PROBE_HOST_DESCRIPTION =
 export const ORIENT_PROMPT =
   "Call the construkt orient tool, then tell me briefly where this session is running: " +
   "the machine and its current load, which other machines are reachable, and the current " +
-  "local time.";
+  "date, local time, and timezone.";
 
 // Claude Code defers MCP tool definitions behind tool search unless told otherwise.
 const ALWAYS_LOAD = { "anthropic/alwaysLoad": true };
@@ -300,9 +300,13 @@ export function buildServer(parts: ServerParts = {}): McpServer {
 
 /** Run over stdio. stdout carries protocol messages only; logs go to stderr. */
 export async function serve(): Promise<void> {
-  const system = new LocalSystem();
+  const system = new LocalSystem(undefined, undefined, { background: true });
   const store = new Store();
   const prober = new SshProber(undefined, store);
+  // Cancel warm-up/background child processes if the client disconnects before they finish.
+  const stop = () => system.close();
+  process.stdin.once("end", stop);
+  process.stdin.once("close", stop);
   // Read while the client is still connecting, so the first orient does not wait on it.
   system.warm(loadConfig());
   const storage = new StorageProber(undefined, store, { background: true });

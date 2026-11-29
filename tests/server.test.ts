@@ -299,6 +299,15 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(readFileSync(path, "utf8")).toContain('name = "forge"');
   });
 
+  test("config_set handles null inside a remote object without crashing", async () => {
+    const client = await connect(mode);
+    const written = await call(client, "config_set", {
+      changes: { "remotes.host.mini": { host: "mini", notes: null } },
+    });
+    expect(written.isError).toBe(false);
+    expect(written.text).toContain("remotes.host.mini: added");
+  });
+
   test("a call with malformed arguments is refused, not guessed at", async () => {
     const client = await connect(mode);
     const attempt = async () => {

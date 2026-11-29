@@ -220,8 +220,10 @@ a throwaway config and state file. No harness's model has been observed using
 | The same within the cache window | 0.11 s |
 
 - **Disk kinds, live:** `C: 930 GB - 61% used (NVMe SSD) | D: 1.8 TB - 82% used (USB HDD)`.
-  On Windows the first call prints no kinds and the second has them: the query
-  runs behind the snapshot. In the server it never delays a call.
+  On the CLI the first call awaits the PowerShell query and prints the kinds
+  (2.3 s here, then kept in `specs.json`); in the MCP server it runs in the
+  background so it never delays a call, and warm-up subprocesses are cancelled if
+  stdin closes early (the server exits about 0.2 s after).
 - **Remote disks, live:** the CachyOS host reported `disk / 473 GB, 71% used` in
   the same ssh call as everything else, with no change in its 0.27 s.
 - **Two ssh names for one machine** are added once: the probe reports the

@@ -183,7 +183,9 @@ describe("plans", () => {
   test("Claude Code with flags: only this run's server, and the tool is allowed but never named", () => {
     const made = plan(["--tier", "1", "--harness", "claude"]);
     expect(made.id).toBe("t1-claude-with-busy");
-    expect(made.args.slice(0, 2)).toEqual(["-p", "Is it busy?"]);
+    expect(made.args[0]).toBe("-p");
+    expect(made.stdin).toBe("Is it busy?");
+    expect(made.args).not.toContain("Is it busy?");
     for (const flag of [
       "--strict-mcp-config",
       "--disable-slash-commands",
@@ -275,6 +277,7 @@ describe("plans", () => {
     expect(plans.find((each) => each.arm === "without")!.seed).toBeUndefined();
     const text = describePlan(plans[0]!, options);
     expect(text).toContain("run:    claude -p");
+    expect(text).toContain("(the prompt is sent on stdin)");
     expect(text).toContain(`copies: ${seed}`);
   });
 
@@ -338,10 +341,14 @@ describe("the operator's own configuration", () => {
     );
     writeFileSync(join(skill, "SKILL.md"), "two");
     writeFileSync(config, "[env]\n");
+    const ocJson = join(home, ".config", "opencode", "opencode.json");
+    mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+    writeFileSync(ocJson, "{}");
     expect(changedKeys(before, operatorFingerprint(home, config)).sort()).toEqual([
       "construkt config",
       "~/.agents/skills/construkt-setup/SKILL.md",
       "~/.claude.json mcpServers",
+      "~/.config/opencode/opencode.json",
     ]);
   });
 });

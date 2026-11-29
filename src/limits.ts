@@ -103,40 +103,57 @@ async function v2Limits(path: string, read: ReadText): Promise<Limits> {
   return limits;
 }
 
-/** v1 groups are usually mounted at the container's own root; the listed path is tried first. */
+/** v1 groups are usually mounted at the container's own root; walk up every level. */
 async function v1Limits(paths: Record<string, string>, read: ReadText): Promise<Limits> {
   const limits: Limits = {};
   // A controller is mounted under its own name, or several under one joined name
   // ("cpu,cpuacct"), usually with symlinks for each; every spelling is tried.
-  const firstOf = async (controller: string, mounts: string[], file: string) => {
-    const path = paths[controller];
-    const dirs = mounts.flatMap((mount) => [
-      ...(path && path !== "/" ? [dirOf(`${ROOT}/${mount}`, path)] : []),
-      `${ROOT}/${mount}`,
-    ]);
-    for (const dir of dirs) {
-      const text = await read(`${dir}/${file}`);
-      if (text !== undefined) return { dir, text };
-    }
-    return undefined;
+  const dirsFor = (controller: string, mounts: string[]) => {
+    const path = paths[controller] ?? "/";
+    return levels(path).flatMap((level) => mounts.map((mount) => dirOf(`${ROOT}/${mount}`, level)));
   };
   const cpuMounts = ["cpu", "cpu,cpuacct", "cpuacct,cpu"];
-  const quota = await firstOf("cpu", cpuMounts, "cpu.cfs_quota_us");
-  const period = quota ? await read(`${quota.dir}/cpu.cfs_period_us`) : undefined;
-  const q = Number(quota?.text.trim());
-  const p = Number(period?.trim());
-  if (q > 0 && p > 0) {
-    limits.cpus = q / p;
-    const acct = await firstOf("cpuacct", ["cpuacct", ...cpuMounts.slice(1)], "cpuacct.usage");
-    if (acct) limits.cpu_usage = { path: `${acct.dir}/cpuacct.usage`, unit: "nsec" };
+  const acctMounts = ["cpuacct", "cpu,cpuacct", "cpuacct,cpu"];
+  if (paths.cpu !== undefined) {
+    for (const dir of dirsFor("cpu", cpuMounts)) {
+      const quota = await read(`${dir}/cpu.cfs_quota_us`);
+      const period = quota !== undefined ? await read(`${dir}/cpu.cfs_period_us`) : undefined;
+      const q = Number(quota?.trim());
+      const p = Number(period?.trim());
+      if (q > 0 && p > 0) {
+        const cpus = q / p;
+        if (limits.cpus === undefined || cpus < limits.cpus) {
+          limits.cpus = cpus;
+          if (paths.cpuacct !== undefined) {
+            for (const acctDir of dirsFor("cpuacct", acctMounts)) {
+              if ((await read(`${acctDir}/cpuacct.usage`)) !== undefined) {
+                limits.cpu_usage = { path: `${acctDir}/cpuacct.usage`, unit: "nsec" };
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
   }
-  const memory = await firstOf("memory", ["memory"], "memory.limit_in_bytes");
-  const limit = bytes(memory?.text, V1_UNLIMITED);
-  if (memory && limit !== undefined) {
-    limits.memory_bytes = limit;
-    const usage = bytes(await read(`${memory.dir}/memory.usage_in_bytes`));
-    const inactive = statValue(await read(`${memory.dir}/memory.stat`), "total_inactive_file") ?? 0;
-    if (usage !== undefined) limits.memory_used_bytes = Math.max(0, usage - inactive);
+  if (paths.memory !== undefined) {
+    let memoryDir: string | undefined;
+    for (const dir of dirsFor("memory", ["memory"])) {
+      const limit = bytes(await read(`${dir}/memory.limit_in_bytes`), V1_UNLIMITED);
+      if (
+        limit !== undefined &&
+        (limits.memory_bytes === undefined || limit < limits.memory_bytes)
+      ) {
+        limits.memory_bytes = limit;
+        memoryDir = dir;
+      }
+    }
+    if (memoryDir) {
+      const usage = bytes(await read(`${memoryDir}/memory.usage_in_bytes`));
+      const inactive =
+        statValue(await read(`${memoryDir}/memory.stat`), "total_inactive_file") ?? 0;
+      if (usage !== undefined) limits.memory_used_bytes = Math.max(0, usage - inactive);
+    }
   }
   return limits;
 }
@@ -161,12 +178,16 @@ export async function processLimits(
   const affinity = options.affinity ?? os.availableParallelism?.();
   if (platform !== "linux") return {};
   const parsed = parseProcCgroup((await read("/proc/self/cgroup")) ?? "");
-  const found =
-    parsed.v2 !== undefined
-      ? await v2Limits(parsed.v2, read)
-      : Object.keys(parsed.v1).length > 0
-        ? await v1Limits(parsed.v1, read)
-        : {};
+  const v2 = parsed.v2 !== undefined ? await v2Limits(parsed.v2, read) : {};
+  const needV1 =
+    Object.keys(parsed.v1).length > 0 && (v2.cpus === undefined || v2.memory_bytes === undefined);
+  const v1 = needV1 ? await v1Limits(parsed.v1, read) : {};
+  const found: Limits = {
+    cpus: v2.cpus ?? v1.cpus,
+    cpu_usage: v2.cpus !== undefined ? v2.cpu_usage : v1.cpu_usage,
+    memory_bytes: v2.memory_bytes ?? v1.memory_bytes,
+    memory_used_bytes: v2.memory_bytes !== undefined ? v2.memory_used_bytes : v1.memory_used_bytes,
+  };
   const limits: Limits = {};
   // A process pinned to fewer CPUs than its quota cannot use the quota.
   let cpus = found.cpus;

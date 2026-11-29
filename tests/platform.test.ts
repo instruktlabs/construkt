@@ -80,6 +80,20 @@ describe("what kind of machine it is", () => {
     expect(await kindOf(linux({ "/proc/cpuinfo": HYPERVISOR }))).toEqual({
       kind: "virtual machine",
     });
+    // ARM64 Linux has no x86 hypervisor flag in /proc/cpuinfo; known cloud DMI still detects the VM.
+    const armEc2 = linux({
+      "/proc/cpuinfo": "processor\t: 0\nFeatures\t: fp asimd evtstrm\n",
+      "/sys/class/dmi/id/sys_vendor": "Amazon EC2\n",
+      "/sys/class/dmi/id/product_name": "c7g.large\n",
+    });
+    expect(await kindOf(armEc2)).toEqual({ kind: "virtual machine", platform: "Amazon EC2" });
+    // Physical hardware OEM firmware without hypervisor flag stays an ordinary machine.
+    const bareMetal = linux({
+      "/proc/cpuinfo": "processor\t: 0\nFeatures\t: fp asimd\n",
+      "/sys/class/dmi/id/sys_vendor": "Lenovo\n",
+      "/sys/class/dmi/id/product_name": "ThinkPad\n",
+    });
+    expect(await kindOf(bareMetal)).toEqual({});
   });
 
   test("an ordinary machine is nothing in particular", async () => {

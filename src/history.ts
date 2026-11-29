@@ -9,7 +9,7 @@
  * Callers treat any failure here as "history unavailable", never as an error.
  */
 
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { statePath } from "./config.ts";
@@ -113,6 +113,8 @@ export class Store {
 
   #open(): Database {
     const Database = databaseClass();
+    // Recover if the state file or its folder was deleted while a server was running.
+    if (this.#ready && !existsSync(this.path)) this.#ready = false;
     if (!this.#ready) mkdirSync(dirname(this.path), { recursive: true });
     const db = new Database(this.path);
     try {
@@ -134,11 +136,23 @@ export class Store {
   }
 
   #use<T>(work: (db: Database) => T): T {
-    const db = this.#open();
+    const runOnce = () => {
+      const db = this.#open();
+      try {
+        return work(db);
+      } finally {
+        db.close();
+      }
+    };
     try {
-      return work(db);
-    } finally {
-      db.close();
+      return runOnce();
+    } catch (error) {
+      const msg = String((error as Error)?.message ?? error);
+      if (this.#ready && /no such (table|column)|unable to open database/i.test(msg)) {
+        this.#ready = false;
+        return runOnce();
+      }
+      throw error;
     }
   }
 

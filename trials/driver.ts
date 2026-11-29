@@ -513,7 +513,9 @@ export function buildPlan(
   }
 
   if (harness === "claude") {
-    args.push("-p", prompt);
+    // Pass the prompt on stdin so multiline briefs survive Windows .cmd shims intact.
+    args.push("-p");
+    stdin = prompt;
     if (!home) {
       const mcp = join(workspace, "mcp.json");
       const servers = withServer
@@ -683,9 +685,15 @@ function digest(text: string | Buffer): string {
 
 const WATCHED = [
   ".codex/config.toml",
+  ".codex/hooks.json",
+  ".claude/settings.json",
   ".cursor/mcp.json",
+  ".cursor/hooks.json",
+  ".gemini/settings.json",
   ".gemini/config/mcp_config.json",
+  ".copilot/mcp-config.json",
   ".cline/data/settings/cline_mcp_settings.json",
+  ".config/opencode/opencode.json",
   ".config/opencode/opencode.jsonc",
   `.claude/skills/${SKILL}/SKILL.md`,
   `.agents/skills/${SKILL}/SKILL.md`,

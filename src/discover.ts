@@ -11,7 +11,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { type Config, homeDir, SSH_HOST_RE } from "./config.ts";
+import { type Config, homeDir, REMOTE_NAME_RE, SSH_HOST_RE } from "./config.ts";
 import type { Remote } from "./model.ts";
 import { ok, type Runner, run } from "./proc.ts";
 import type { Detector } from "./remotes.ts";
@@ -285,12 +285,35 @@ async function mapLimited<T, R>(
   return results;
 }
 
+function uniqueKey(
+  prefix: string,
+  base: string,
+  taken: Record<string, unknown>,
+  hint?: string,
+): string {
+  if (!Object.hasOwn(taken, `${prefix}.${base}`)) return `${prefix}.${base}`;
+  const cleanHint = (hint ?? "").replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+|-+$/g, "");
+  if (cleanHint) {
+    const named = `${base}-${cleanHint}`.slice(0, 63);
+    if (REMOTE_NAME_RE.test(named) && !Object.hasOwn(taken, `${prefix}.${named}`)) {
+      return `${prefix}.${named}`;
+    }
+  }
+  for (let n = 2; n < 100; n++) {
+    const candidate = `${base.slice(0, 60)}-${n}`;
+    if (!Object.hasOwn(taken, `${prefix}.${candidate}`)) return `${prefix}.${candidate}`;
+  }
+  return `${prefix}.${base}`;
+}
+
 export interface TestOptions {
   hosts?: string[];
   storage?: string[];
   prober: Detector;
   stores: StorageDetector;
   timeoutS?: number;
+  /** Local machine hostname, used to warn if a tested host appears to be this machine. */
+  localHostname?: string;
 }
 
 /**
@@ -304,6 +327,7 @@ export async function testCandidates(options: TestOptions): Promise<string> {
     return `cannot test: at most ${MAX_HOSTS} hosts and ${MAX_STORAGE} storage targets in one call`;
   }
   const timeoutS = options.timeoutS ?? 5;
+  const localHost = (options.localHostname ?? os.hostname().split(".")[0] ?? "").toLowerCase();
   const changes: Record<string, unknown> = {};
   const left: string[] = [];
   const lines: string[] = [];
@@ -332,7 +356,12 @@ export async function testCandidates(options: TestOptions): Promise<string> {
         line += ` - the same machine as ${twin.host}; not added twice`;
       } else {
         if (remote.hostname) machines.set(remote.hostname.toLowerCase(), remote);
-        changes[`remotes.host.${remote.name}`] = { host, os: kind };
+        if (localHost && remote.hostname?.toLowerCase() === localHost) {
+          line += " - note: same hostname as this machine";
+        }
+        const hostTail = (host.split("@").pop() ?? "").split(".")[1];
+        const key = uniqueKey("remotes.host", remote.name, changes, hostTail);
+        changes[key] = { host, os: kind };
       }
     }
     lines.push(line);
@@ -344,9 +373,15 @@ export async function testCandidates(options: TestOptions): Promise<string> {
   if (stored.length) lines.push("storage:");
   for (const result of stored) {
     lines.push(`  ${result.line}`);
-    if (result.change) Object.assign(changes, result.change);
-    else if (result.storage)
+    if (result.change && result.storage) {
+      const pathHint = result.storage.target.slice(result.storage.target.indexOf(":") + 1);
+      const key = uniqueKey("storage.remote", result.storage.name, changes, pathHint);
+      changes[key] = { target: result.storage.target };
+    } else if (result.change) {
+      Object.assign(changes, result.change);
+    } else if (result.storage) {
       left.push(`${result.storage.target} (${result.storage.error ?? "no answer"})`);
+    }
   }
 
   if (Object.keys(changes).length > 0) {

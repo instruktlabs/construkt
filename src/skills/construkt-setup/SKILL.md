@@ -8,7 +8,7 @@ description: Call the orient tool before environment-dependent or time-sensitive
 construkt is an MCP server that tells you where you are running. Its `orient` tool
 returns the machine (OS, CPU, RAM, GPU, each disk and what kind it is), its current
 load, the other machines and cloud storage you can reach, who you are working for,
-and the local time with timezone.
+and the current date, local time, and timezone.
 
 Everything below is done with the server's own tools: `orient`, `discover`,
 `config_get`, `probe_host` and `config_set`. No scripts or shell commands are

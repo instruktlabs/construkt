@@ -266,7 +266,7 @@ describe("what kind of disk a mount is", () => {
 
   // Only Windows is slow to ask, so only there is the answer fetched behind the snapshot.
   test.skipIf(process.platform !== "win32")(
-    "Windows: a snapshot never waits for the kinds; the next one has them, from a file",
+    "Windows: a server never waits for kinds while a one-shot CLI awaits and prints them",
     async () => {
       const cacheFile = join(temp, "kinds", "specs.json");
       let asked = 0;
@@ -277,10 +277,11 @@ describe("what kind of disk a mount is", () => {
         return result({ out: "drive=C:|NVMe|SSD\n" });
       };
       const config = cfg({ env_gpu: "none", env_disks: ["C:\\"] });
-      const system = new LocalSystem(runner, cacheFile);
-      expect((await system.env(config)).disks[0]).not.toHaveProperty("kind");
-      await system.settled();
-      expect((await system.env(config)).disks[0]!.kind).toBe("NVMe SSD");
+      // Server mode (background: true): first call returns immediately without waiting.
+      const serverSystem = new LocalSystem(runner, cacheFile, { background: true });
+      expect((await serverSystem.env(config)).disks[0]).not.toHaveProperty("kind");
+      await serverSystem.settled();
+      expect((await serverSystem.env(config)).disks[0]!.kind).toBe("NVMe SSD");
       expect(JSON.parse(readFileSync(cacheFile, "utf8")).drives.kinds).toEqual({
         "C:": "NVMe SSD",
       });
@@ -289,6 +290,12 @@ describe("what kind of disk a mount is", () => {
         "NVMe SSD",
       );
       expect(asked).toBe(1);
+
+      // One-shot CLI mode (background: false default): first call awaits and prints kinds.
+      const cliCache = join(temp, "kinds-cli", "specs.json");
+      const cliSystem = new LocalSystem(runner, cliCache);
+      expect((await cliSystem.env(config)).disks[0]!.kind).toBe("NVMe SSD");
+      expect(asked).toBe(2);
     },
   );
 });
@@ -653,6 +660,62 @@ describe("keeping storage answers", () => {
     expect(moved.calls).toHaveLength(1);
   });
 
+  test("cross-process --fresh beats stale in-memory cache, and failures expire in 60 s instead of 1 h", async () => {
+    const store = new Store(join(temp, "storage-fresh.db"));
+    const config = cfg({ stores: [entry] });
+    const failing = counted(() => result({ code: 1, err: "invalid_grant" }));
+    const serverProber = new StorageProber(failing.runner, store, {
+      background: true,
+      pauseMs: 0,
+    });
+    expect((await serverProber.probe(entry, config, NOW)).up).toBe(false);
+
+    // Another process fixes auth and runs --fresh 10 s later.
+    const cliProber = new StorageProber(counted().runner, store, { pauseMs: 0 });
+    expect((await cliProber.probe(entry, config, later(10), { fresh: true })).up).toBe(true);
+
+    // Running server sees the fresh SQLite result immediately instead of its stale failure.
+    const seen = await serverProber.probe(entry, config, later(20));
+    expect(seen).toMatchObject({ up: true, age_s: 10 });
+
+    // A failure expires after 60 s, not an hour. The server shows it with its age
+    // while asking again behind the call, so a target that keeps failing never
+    // stalls a call; the call after that has the new answer.
+    let attempt = 0;
+    const recovering = new StorageProber(
+      async () =>
+        attempt++ === 0
+          ? result({ code: 1, err: "invalid_grant" })
+          : result({ out: DRIVE_ABOUT, elapsedS: 0.4 }),
+      undefined,
+      { background: true, pauseMs: 0 },
+    );
+    expect((await recovering.probe(entry, config, NOW)).up).toBe(false);
+    expect((await recovering.probe(entry, config, later(30))).up).toBe(false);
+    expect(attempt).toBe(1);
+    expect(await recovering.probe(entry, config, later(61))).toMatchObject({
+      up: false,
+      age_s: 61,
+    });
+    await recovering.settled();
+    expect(attempt).toBe(2);
+    expect((await recovering.probe(entry, config, later(62))).up).toBe(true);
+
+    // A one-shot call has no background, so it asks again in line once the minute is up.
+    let cliAttempt = 0;
+    const cli = new StorageProber(
+      async () =>
+        cliAttempt++ === 0
+          ? result({ code: 1, err: "invalid_grant" })
+          : result({ out: DRIVE_ABOUT, elapsedS: 0.4 }),
+      undefined,
+      { pauseMs: 0 },
+    );
+    expect((await cli.probe(entry, config, NOW)).up).toBe(false);
+    expect((await cli.probe(entry, config, later(61))).up).toBe(true);
+    expect(cliAttempt).toBe(2);
+  });
+
   test("the snapshot has a storage section, and a failed check is a note, not an error", async () => {
     const config = cfg({ stores: [entry], exists: true });
     const up: Storage = {
@@ -944,5 +1007,36 @@ describe("finding what could go in the config", () => {
     expect(
       await discover(cfg(), { hosts: ["nas"], prober: new SshProber(ssh), stores }),
     ).toStartWith("hosts:\n  nas - up");
+  });
+
+  test("colliding suggested names are disambiguated instead of silently overwriting each other", async () => {
+    const dupSsh: Runner = async (argv) => {
+      const host = argv[argv.indexOf("--") + 1]!;
+      return result({ out: probe(host.includes("one") ? "box-one" : "box-two") });
+    };
+    const dupStores = {
+      detect: async (target: string): Promise<Storage> => ({
+        name: "gdrive",
+        target,
+        via: "rclone",
+        up: true,
+        total_gb: 100,
+        used_pct: 10,
+        notes: "",
+      }),
+    };
+    const text = await testCandidates({
+      hosts: ["u@box.one", "u@box.two"],
+      storage: ["gdrive:work", "gdrive:archive"],
+      prober: new SshProber(dupSsh),
+      stores: dupStores,
+    });
+    const changes = JSON.parse(/config_set with changes (\{.*\})$/m.exec(text)![1]!);
+    expect(Object.keys(changes)).toEqual([
+      "remotes.host.box",
+      "remotes.host.box-two",
+      "storage.remote.gdrive",
+      "storage.remote.gdrive-archive",
+    ]);
   });
 });

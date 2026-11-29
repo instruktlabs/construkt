@@ -62,8 +62,8 @@ export function hostOf(environ: Environ = process.env): Pick<Place, "host" | "ep
 type ReadText = (path: string) => Promise<string | undefined>;
 const readText: ReadText = (path) => readFile(path, "utf8").catch(() => undefined);
 
-/** Firmware vendor and product, as DMI gives them, to a short platform name. */
-export function vmPlatform(
+/** Known hypervisor/cloud DMI vendor & product pairs, used even without an x86 hypervisor flag (ARM64). */
+function knownVmPlatform(
   vendor: string | undefined,
   product: string | undefined,
 ): string | undefined {
@@ -74,7 +74,20 @@ export function vmPlatform(
   if (/^innotek/i.test(v)) return "VirtualBox";
   if (/^VMware/i.test(v)) return "VMware";
   if (/^Amazon EC2$/i.test(v)) return "Amazon EC2";
-  if (/^(QEMU|Xen|DigitalOcean|Hetzner|OpenStack|Parallels|Apple)/i.test(v)) return v;
+  if (/^(QEMU|Xen|DigitalOcean|Hetzner|OpenStack|Parallels)/i.test(v)) return v;
+  if (/^Apple/i.test(v) && /Virtualization/i.test(p)) return "Apple Virtualization";
+  return undefined;
+}
+
+/** Firmware vendor and product, as DMI gives them, to a short platform name. */
+export function vmPlatform(
+  vendor: string | undefined,
+  product: string | undefined,
+): string | undefined {
+  const known = knownVmPlatform(vendor, product);
+  if (known) return known;
+  const v = (vendor ?? "").trim();
+  if (/^Apple/i.test(v)) return v;
   return v && !/^(System manufacturer|To be filled by O\.E\.M\.|Default string)$/i.test(v)
     ? v
     : undefined;
@@ -106,14 +119,17 @@ export async function kindOf(
         return { kind: "WSL" };
       }
       const cpuinfo = (await read("/proc/cpuinfo")) ?? "";
+      const [vendor, product] = await Promise.all([
+        read("/sys/class/dmi/id/sys_vendor"),
+        read("/sys/class/dmi/id/product_name"),
+      ]);
       if (/^flags\s*:.*\bhypervisor\b/m.test(cpuinfo)) {
-        const [vendor, product] = await Promise.all([
-          read("/sys/class/dmi/id/sys_vendor"),
-          read("/sys/class/dmi/id/product_name"),
-        ]);
         const name = vmPlatform(vendor, product);
         return name ? { kind: "virtual machine", platform: name } : { kind: "virtual machine" };
       }
+      // ARM64 Linux has no x86 hypervisor flag in /proc/cpuinfo; check known cloud/VM firmware.
+      const dmiVm = knownVmPlatform(vendor, product);
+      if (dmiVm) return { kind: "virtual machine", platform: dmiVm };
       return {};
     }
     if (platform === "darwin") {

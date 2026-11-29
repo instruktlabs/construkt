@@ -21,6 +21,8 @@ import { stamp } from "./timeinfo.ts";
 
 const GIB = 1024 ** 3;
 const MAX_PARALLEL = 8;
+/** Transient failures (rate limits, expired tokens) must not be cached for an hour. */
+const ERROR_CACHE_MAX_S = 60;
 
 /** Anything that can test one unlisted storage target. */
 export interface StorageDetector {
@@ -205,16 +207,22 @@ export class StorageProber implements StorageDetector {
 
   #kept(name: string, key: string): CacheEntry | undefined {
     let entry = this.#cache.get(name);
-    if (!entry && this.#store) {
+    if (this.#store) {
       try {
         const saved = this.#store.remoteGet(row(name));
         const checked = saved ? new Date(saved.checked) : undefined;
-        if (saved && checked && !Number.isNaN(checked.getTime())) {
+        if (
+          saved &&
+          checked &&
+          !Number.isNaN(checked.getTime()) &&
+          (!entry || checked.getTime() > entry.checked.getTime())
+        ) {
           const storage = { ...(JSON.parse(saved.payload) as Storage), last_seen: saved.last_seen };
           entry = { key: saved.key, checked, storage };
+          this.#cache.set(name, entry);
         }
       } catch {
-        entry = undefined;
+        // keep any in-memory entry
       }
     }
     return entry?.key === key ? entry : undefined;
@@ -232,7 +240,14 @@ export class StorageProber implements StorageDetector {
       cfg.storage_cache_s > 0 && !options.fresh ? this.#kept(entry.name, key) : undefined;
     if (kept) {
       const age = (now.getTime() - kept.checked.getTime()) / 1000;
-      const fresh = age >= 0 && age < cfg.storage_cache_s;
+      const ttl = kept.storage.up
+        ? cfg.storage_cache_s
+        : Math.min(cfg.storage_cache_s, ERROR_CACHE_MAX_S);
+      const fresh = age >= 0 && age < ttl;
+      // In the server an expired answer, a failure included, is shown with its age
+      // while it is asked again behind the call: a target that keeps failing (an
+      // expired token, a machine that is off) must not stall every orient for its
+      // timeout. A failure expires within a minute, so recovery shows up soon.
       if (!fresh && this.#background && !this.#renewing.has(entry.name)) {
         const renewal = this.#measure(entry, key, cfg, new Date())
           .then(() => {})

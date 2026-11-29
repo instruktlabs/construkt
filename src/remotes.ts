@@ -24,6 +24,8 @@ import { stamp } from "./timeinfo.ts";
 
 /** Time allowed for the probe script itself, on top of the connect timeout. */
 export const PROBE_BUDGET_S = 6;
+/** Failures expire faster than healthy snapshots so a recovered host shows up promptly. */
+const ERROR_CACHE_MAX_S = 30;
 const MAX_PARALLEL = 16;
 const KIB_PER_GIB = 1024 * 1024;
 
@@ -254,12 +256,22 @@ export class SshProber {
   async detect(host: string, timeoutS = 5): Promise<{ remote: Remote; kind?: string }> {
     const base = newRemote(suggestName(host), host);
     let last = base;
+    let fallback: { remote: Remote; kind: string } | undefined;
     for (const kind of OS_KINDS) {
       const { remote, connected } = await this.#runProbe(base, kind, timeoutS);
       last = remote;
-      if (remote.up) return { remote, kind };
+      if (remote.up) {
+        // Git Bash / MSYS / Cygwin on a Windows host answers `sh`, but the native
+        // Windows probe reads its real OS version, load and drives.
+        if (kind === "posix" && /^(?:MINGW|MSYS|CYGWIN)/i.test(remote.os ?? "")) {
+          fallback = { remote, kind };
+          continue;
+        }
+        return { remote, kind };
+      }
       if (!connected) break;
     }
+    if (fallback) return fallback;
     return { remote: last };
   }
 
@@ -292,21 +304,28 @@ export class SshProber {
   #cached(name: string, key: string, cacheS: number, now: Date): Remote | undefined {
     if (cacheS <= 0) return undefined;
     let entry = this.#cache.get(name);
-    if (!entry && this.#store) {
+    if (this.#store) {
       try {
         const row = this.#store.remoteGet(name);
         const checked = row ? new Date(row.checked) : undefined;
-        if (row && checked && !Number.isNaN(checked.getTime())) {
+        if (
+          row &&
+          checked &&
+          !Number.isNaN(checked.getTime()) &&
+          (!entry || checked.getTime() > entry.checked.getTime())
+        ) {
           const remote = { ...fromPayload(row.payload), last_seen: row.last_seen };
           entry = { key: row.key, checked, remote };
+          this.#cache.set(name, entry);
         }
       } catch {
-        entry = undefined;
+        // keep any in-memory entry
       }
     }
     if (!entry) return undefined;
+    const ttl = entry.remote.up ? cacheS : Math.min(cacheS, ERROR_CACHE_MAX_S);
     const age = (now.getTime() - entry.checked.getTime()) / 1000;
-    if (entry.key !== key || !(age >= 0 && age < cacheS)) return undefined;
+    if (entry.key !== key || !(age >= 0 && age < ttl)) return undefined;
     return { ...entry.remote, age_s: Math.floor(age) };
   }
 

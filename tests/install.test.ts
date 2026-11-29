@@ -17,6 +17,7 @@ import {
   install,
   mergeJsonEntry,
   serverCommand,
+  shellCommandLine,
 } from "../src/install.ts";
 import type { Runner } from "../src/proc.ts";
 import { result } from "./helpers.ts";
@@ -129,12 +130,22 @@ describe("the server command", () => {
     ]);
   });
 
-  test("for a shell the bundle path is written with forward slashes", () => {
+  test("for a shell the bundle path is written with forward slashes, and npx skips cmd /c", () => {
     const { dir, bundle } = builtCheckout();
     const [runtime, path, verb] = serverCommand({ source: dir, forShell: true, which });
     expect([runtime, verb]).toEqual(["bun", "serve"]);
     expect(path).not.toContain("\\");
     expect(path).toBe(bundle.replaceAll("\\", "/"));
+    // Git Bash mangles `/c` to `C:/`, so shell hooks invoke `npx` directly even on Windows.
+    expect(serverCommand({ runtime: "node", verb: "orient", forShell: true, which })).toEqual([
+      "npx",
+      "-y",
+      "construkt",
+      "orient",
+    ]);
+    expect(shellCommandLine(["bun", "/Users/O'Brien (1)/$dir/construkt.mjs", "orient"])).toBe(
+      "bun '/Users/O'\\''Brien (1)/$dir/construkt.mjs' orient",
+    );
   });
 
   test("an explicit runtime is honored", () => {
@@ -295,6 +306,16 @@ describe("harnesses", () => {
     expect(Object.keys(read(jsonc).mcp)).toEqual(["other", "construkt"]);
     expect(existsSync(`${jsonc}.bak`)).toBe(true);
     expect(existsSync(file)).toBe(false);
+
+    // A .jsonc with comments is refused cleanly without creating a stray .bak file.
+    rmSync(`${jsonc}.bak`);
+    const commented = '{\n  // user comment\n  "mcp": {}\n}\n';
+    writeFileSync(jsonc, commented);
+    await expect(
+      install("opencode", { runner, which: withoutHarnessClis, home, cwd, skill: false }),
+    ).rejects.toBeInstanceOf(InstallError);
+    expect(readFileSync(jsonc, "utf8")).toBe(commented);
+    expect(existsSync(`${jsonc}.bak`)).toBe(false);
   });
 
   test("codex gets the folder it is pointed at, which it will not create itself", async () => {
@@ -312,6 +333,18 @@ describe("harnesses", () => {
     const hook = settings.hooks.SessionStart[0].hooks[0];
     expect(hook.command).toBe("bunx construkt orient --client claude-code-hook");
     expect(existsSync(join(cwd, ".claude", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
+  });
+
+  test("claude code user install succeeds even if mcp get matched a project entry", async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (argv) => {
+      const args = argv.slice(1);
+      calls.push(args);
+      if (args[1] === "remove") return result({ code: 1, err: "No user-scoped MCP server found" });
+      return result();
+    };
+    await install("claude-code", { runner, which, home, cwd, skill: false });
+    expect(calls.map((c) => c[1])).toEqual(["get", "remove", "add-json"]);
   });
 
   test("codex and opencode use their own add commands", async () => {

@@ -303,6 +303,33 @@ describe("probing configured hosts", () => {
     // the new destination has never answered
     expect(moved.last_seen).toBeUndefined();
   });
+
+  test("a fresher SQLite update from another process beats stale in-memory cache, and errors expire sooner", async () => {
+    const store = new Store(join(tempDir(), "shared.db"));
+    const host = remoteHost("mini", "mini");
+    const prober1 = new SshProber(fakeSsh({ mini: DOWN }).runner, store);
+    expect((await prober1.probe(host, config(), NOW)).up).toBe(false);
+
+    // Another process runs --fresh 10 s later and succeeds.
+    const prober2 = new SshProber(fakeSsh({ mini: up(MAC) }).runner, store);
+    expect((await prober2.probe(host, config(), after(10), { fresh: true })).up).toBe(true);
+
+    // Process 1 picks up the fresher SQLite row instead of returning its stale in-memory failure.
+    const seen = await prober1.probe(host, config(), after(20));
+    expect(seen.up).toBe(true);
+    expect(seen.age_s).toBe(10);
+
+    // A failure expires after 30 s even when remotes_cache_s is 60 s.
+    let calls = 0;
+    const recovering = new SshProber(
+      fakeSsh({
+        mini: () => (calls++ === 0 ? DOWN : up(MAC)),
+      }).runner,
+    );
+    expect((await recovering.probe(host, config(), NOW)).up).toBe(false);
+    expect((await recovering.probe(host, config(), after(31))).up).toBe(true);
+    expect(calls).toBe(2);
+  });
 });
 
 // ------------------------------------------------------------------ probe_host
@@ -334,6 +361,20 @@ describe("probe_host report", () => {
     });
     const report = await probeReport("hubw", { prober: new SshProber(ssh.runner) });
     expect(ssh.calls.map((call) => call.command)).toEqual(["sh", "powershell"]);
+    expect(report).toContain("os kind: windows");
+  });
+
+  test("probe_host falls back to the windows probe when sh is Git Bash / MSYS2", async () => {
+    const mingw =
+      "construkt_probe=1\nkernel=MINGW64_NT-10.0\nos=MINGW64_NT-10.0 3.6\nconstrukt_probe_end=1\n";
+    const win =
+      "construkt_probe=1\nkernel=Windows\nos=Windows 11 Pro\ncpu=Ryzen 7\nthreads=16\nconstrukt_probe_end=1\n";
+    const ssh = fakeSsh({
+      winbox: (argv) => (argv.at(-1) === "sh" ? up(mingw) : up(win)),
+    });
+    const report = await probeReport("winbox", { prober: new SshProber(ssh.runner) });
+    expect(ssh.calls.map((call) => call.command)).toEqual(["sh", "powershell"]);
+    expect(report).toContain("Windows 11 Pro");
     expect(report).toContain("os kind: windows");
   });
 

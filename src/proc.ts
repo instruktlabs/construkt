@@ -24,6 +24,8 @@ export interface RunOptions {
   /** The child's whole environment. Default: this process's. */
   env?: NodeJS.ProcessEnv;
   cwd?: string;
+  /** Cancels the child early, for example when a server shuts down during warm-up. */
+  signal?: AbortSignal;
 }
 
 export type Runner = (cmd: readonly string[], options?: RunOptions) => Promise<RunResult>;
@@ -33,19 +35,32 @@ export function ok(result: RunResult): boolean {
 }
 
 export const run: Runner = (cmd, options = {}) => {
-  const { input, timeoutS = 5 } = options;
+  const { input, timeoutS = 5, signal } = options;
   const started = performance.now();
   const elapsed = () => (performance.now() - started) / 1000;
+
+  if (signal?.aborted) {
+    return Promise.resolve({
+      code: null,
+      out: "",
+      err: "",
+      timedOut: false,
+      missing: false,
+      elapsedS: 0,
+    });
+  }
 
   return new Promise<RunResult>((resolve) => {
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let timedOut = false;
     let settled = false;
+    let onAbort: (() => void) | undefined;
     const finish = (partial: Partial<RunResult>) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
       resolve({
         code: null,
         out: Buffer.concat(out).toString("utf8"),
@@ -71,6 +86,13 @@ export const run: Runner = (cmd, options = {}) => {
       // A killed child can leave its pipes open through grandchildren; do not wait on them.
       setTimeout(() => finish({}), 250).unref();
     }, timeoutS * 1000);
+    if (signal) {
+      onAbort = () => {
+        child.kill();
+        setTimeout(() => finish({}), 100).unref();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
 
     child.on("error", (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") finish({ missing: true });
@@ -126,6 +148,12 @@ export function shimCommand(cmd: readonly string[]): [string, string[], boolean]
   const file = cmd[0]!;
   const args = cmd.slice(1);
   if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file, args, false];
+  // cmd.exe /c stops parsing at CR/LF, silently truncating the arg and dropping everything after.
+  if (cmd.some((part) => /[\r\n]/.test(part))) {
+    throw new Error(
+      "cannot pass a multiline argument to a Windows .cmd/.bat script; pass it on stdin instead",
+    );
+  }
   const line = [file.replace(CMD_META, "^$1"), ...args.map(cmdArgument)].join(" ");
   return [process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], true];
 }

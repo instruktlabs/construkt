@@ -200,3 +200,18 @@ test("last seen is reset when the key changes, as the new destination never answ
   expect([row?.key, row?.up, row?.checked]).toEqual(["ssh:new", false, stamp(at(MINUTE))]);
   expect(row?.last_seen).toBeUndefined();
 });
+
+test("store recovers if its database file or folder is deleted while running", () => {
+  const folder = join(dir, "ephemeral");
+  const dbPath = join(folder, "h.db");
+  const store = new Store(dbPath);
+  store.recordCall(NOW, ["time"], "text", "claude-code", 200);
+  expect(store.recent(NOW, 2).count_24h).toBe(1);
+
+  rmSync(folder, { recursive: true, force: true });
+  expect(store.recent(NOW, 2).count_24h).toBe(0);
+  store.recordCall(NOW, ["time"], "text", "codex", 200);
+  const history = store.recent(NOW, 2);
+  expect(history.count_24h).toBe(1);
+  expect(history.rows[0]).toMatchObject({ client: "codex" });
+});

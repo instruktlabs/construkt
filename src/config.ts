@@ -193,7 +193,10 @@ const sections: Check = (value) => {
 };
 
 const diskList: Check = (value) =>
-  Array.isArray(value) && value.every((item) => typeof item === "string" && item)
+  Array.isArray(value) &&
+  value.every(
+    (item) => typeof item === "string" && item && !item.includes("\n") && !hasControl(item),
+  )
     ? undefined
     : "must be a list of mount points";
 
@@ -514,7 +517,8 @@ function changeEntry(data: Table, key: string, value: unknown, spec: ListSpec): 
     for (const [field, fieldValue] of Object.entries(value)) {
       if (field === "name") continue;
       if (!spec.fields.includes(field)) throw new ConfigError(`${key}.${field}: unknown field`);
-      entry[field] = clean(fieldValue);
+      if (fieldValue === null || fieldValue === undefined) delete entry[field];
+      else entry[field] = clean(fieldValue);
     }
     return `${prefix}.${name}: ${created ? "added" : "updated"}`;
   }
@@ -571,7 +575,7 @@ export function applyChanges(changes: unknown, path: string = configPath()): str
     if (key.startsWith("server.")) {
       throw new ConfigError(`${key}: can only be changed by editing ${path} by hand`);
     }
-    if (key in SCALARS) {
+    if (Object.hasOwn(SCALARS, key)) {
       const [tableName, leaf] = key.split(".") as [string, string];
       const table = isTable(data[tableName]) ? data[tableName] : undefined;
       const before = table?.[leaf];

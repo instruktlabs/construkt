@@ -133,6 +133,25 @@ describe("the limits that apply", () => {
     expect(await processLimits({ ...HOST, read: unlimited, affinity: 8 })).toEqual({});
   });
 
+  test("hybrid cgroup v1+v2 falls back to v1 when v2 has no limits, and walks v1 ancestors", async () => {
+    const hybrid = files({
+      "/proc/self/cgroup":
+        "12:cpu,cpuacct:/outer/inner\n4:memory:/outer/inner\n0::/system.slice/docker.scope\n",
+      "/sys/fs/cgroup/cpu,cpuacct/outer/cpu.cfs_quota_us": "200000",
+      "/sys/fs/cgroup/cpu,cpuacct/outer/cpu.cfs_period_us": "100000",
+      "/sys/fs/cgroup/cpu,cpuacct/outer/cpuacct.usage": "50000000",
+      "/sys/fs/cgroup/memory/outer/inner/memory.limit_in_bytes": "9223372036854771712",
+      "/sys/fs/cgroup/memory/outer/memory.limit_in_bytes": String(2 * GIB),
+      "/sys/fs/cgroup/memory/outer/memory.usage_in_bytes": String(512 * 1024 ** 2),
+    });
+    expect(await processLimits({ ...HOST, read: hybrid, affinity: 8 })).toEqual({
+      cpus: 2,
+      memory_bytes: 2 * GIB,
+      memory_used_bytes: 512 * 1024 ** 2,
+      cpu_usage: { path: "/sys/fs/cgroup/cpu,cpuacct/outer/cpuacct.usage", unit: "nsec" },
+    });
+  });
+
   test("CPUs it is pinned to count, even with no quota; and other systems are not read", async () => {
     const read = files({ "/proc/self/cgroup": "0::/\n" });
     expect(await processLimits({ ...HOST, read, affinity: 2 })).toEqual({ cpus: 2 });

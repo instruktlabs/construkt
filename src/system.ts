@@ -1,6 +1,6 @@
 /** The local machine as one object, so tests can swap in a fake. */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { type Config, statePath } from "./config.ts";
@@ -43,6 +43,8 @@ export function limitsOf(found: Limits, loadPct?: number): ProcessLimits | undef
 export class LocalSystem implements System {
   readonly #runner: Runner;
   readonly #cacheFile: string | null;
+  readonly #background: boolean;
+  readonly #abort = new AbortController();
   #specs: Promise<StaticSpecs> | undefined;
   #place: Promise<Place | undefined> | undefined;
   #kinds: { key: string; kinds: Kinds } | undefined;
@@ -52,13 +54,24 @@ export class LocalSystem implements System {
   /**
    * `cacheFile` remembers the physical core count between processes, because the
    * only way to ask Windows for it takes about a second. Pass null to skip it.
+   *
+   * `background` is for a long-lived server: slow drive-kind queries (Windows
+   * PowerShell, macOS diskutil) run behind the snapshot instead of delaying it.
+   * A one-shot CLI call awaits them so the first run prints the kinds it paid for.
    */
   constructor(
     runner: Runner = run,
     cacheFile: string | null = join(dirname(statePath()), "specs.json"),
+    options: { background?: boolean } = {},
   ) {
-    this.#runner = runner;
+    this.#runner = (cmd, opts) => runner(cmd, { signal: this.#abort.signal, ...opts });
     this.#cacheFile = cacheFile;
+    this.#background = options.background ?? false;
+  }
+
+  /** Cancel any in-flight background or warm-up probes so a server can exit at once. */
+  close(): void {
+    this.#abort.abort();
   }
 
   specs(): Promise<StaticSpecs> {
@@ -93,11 +106,17 @@ export class LocalSystem implements System {
 
   #writeCache(patch: Record<string, unknown>): void {
     if (!this.#cacheFile) return;
+    const temp = join(
+      dirname(this.#cacheFile),
+      `.specs-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tmp`,
+    );
     try {
       mkdirSync(dirname(this.#cacheFile), { recursive: true });
       const merged = { ...this.#readCache(), ...patch };
-      writeFileSync(this.#cacheFile, `${JSON.stringify(merged)}\n`, "utf8");
+      writeFileSync(temp, `${JSON.stringify(merged)}\n`, "utf8");
+      renameSync(temp, this.#cacheFile);
     } catch {
+      rmSync(temp, { force: true });
       // the cache is only a speed-up
     }
   }
@@ -106,10 +125,11 @@ export class LocalSystem implements System {
    * What kind of disk each mount is.
    *
    * Windows can only be asked through PowerShell, which takes several seconds, and
-   * macOS through diskutil, one process per disk. A snapshot never waits for
-   * either: it uses the answer kept from last time, and when the set of disks has
-   * changed it asks again in the background, so the next snapshot has it. On
-   * Linux it is a few file reads and is simply awaited.
+   * macOS through diskutil, one process per disk. In a long-lived server
+   * (`background: true`), a snapshot never waits for either: it uses the answer
+   * kept from last time and refreshes in the background when the set of disks has
+   * changed. A one-shot CLI run awaits the query when uncached so its first output
+   * already includes the kinds. On Linux it is a few file reads and is always awaited.
    */
   async #driveKinds(list: Disk[]): Promise<Kinds> {
     if (list.length === 0) return {};
@@ -129,6 +149,14 @@ export class LocalSystem implements System {
     if (cached?.key === key) {
       this.#kinds = cached;
       return cached.kinds;
+    }
+    if (!this.#background) {
+      const kinds = await driveKinds(list, { runner: this.#runner });
+      if (Object.keys(kinds).length > 0) {
+        this.#kinds = { key, kinds };
+        this.#writeCache({ drives: { key, kinds } });
+      }
+      return kinds;
     }
     this.#refreshKinds(list, key);
     // Until that answers, keep what is still true: a disk whose letter and size are unchanged.

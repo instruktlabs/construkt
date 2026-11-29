@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { configPath, homeDir } from "../src/config.ts";
 import { parseNvidiaCsv, queryGpus } from "../src/gpu.ts";
 import { disks, mountsFromProc } from "../src/load.ts";
-import { which } from "../src/proc.ts";
+import { run, shimCommand, which } from "../src/proc.ts";
 import { orient, pickSections, snapshot } from "../src/snapshot.ts";
 import { cleanCpuName, coresFromCpuinfo, parseOsRelease } from "../src/specs.ts";
 import { LocalSystem } from "../src/system.ts";
@@ -93,6 +93,10 @@ test("an unknown zone name falls back to the system zone", () => {
 test("stored stamps are UTC, sortable and print in the local zone", () => {
   expect(stamp(NOW)).toBe("2026-11-28T16:42:07+00:00");
   expect(formatStamp("2026-11-28T03:10:00+00:00", "America/New_York")).toBe("2026-11-27 22:10 EST");
+  // A zone with no English abbreviation still carries its UTC offset.
+  expect(formatStamp("2026-11-28T00:15:00+00:00", "Asia/Tokyo")).toMatch(
+    /^2026-11-28 09:15 (?:JST|UTC\+09:00)$/,
+  );
   expect(formatStamp("not a time", "America/New_York")).toBe("not a time");
 });
 
@@ -151,6 +155,19 @@ test("programs are found on PATH, and missing ones are not", () => {
   expect(which("definitely-not-a-real-program-7f3a")).toBeUndefined();
 });
 
+test("run honors an AbortSignal and Windows .cmd shims refuse multiline arguments", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const cancelled = await run([process.execPath, "-e", "setTimeout(() => {}, 5000)"], {
+    signal: controller.signal,
+  });
+  expect(cancelled.code).toBeNull();
+  expect(cancelled.timedOut).toBe(false);
+  if (process.platform === "win32") {
+    expect(() => shimCommand(["tool.cmd", "line1\nline2"])).toThrow(/multiline/);
+  }
+});
+
 // ----------------------------------------------------------------------- gpu
 
 test("nvidia csv is parsed and bad cells stay unmeasured", () => {
@@ -194,8 +211,12 @@ test("an apple chip is reported as the gpu without running anything", async () =
 
 // ---------------------------------------------------------------------- disks
 
-test("explicit disk list skips missing mounts", async () => {
+test("explicit disk list skips missing mounts and normalizes Windows drive labels", async () => {
   expect(await disks(["/definitely/not/a/mount/point"])).toEqual([]);
+  if (process.platform === "win32") {
+    const found = await disks(["c:\\", "C:/", "c:"]);
+    expect(found.map((d) => d.mount)).toEqual(["C:", "C:", "C:"]);
+  }
 });
 
 test("pseudo filesystems and duplicate devices are not listed as disks", () => {
@@ -203,13 +224,14 @@ test("pseudo filesystems and duplicate devices are not listed as disks", () => {
     "sysfs /sys sysfs rw 0 0",
     "/dev/nvme0n1p2 / ext4 rw 0 0",
     "/dev/nvme0n1p1 /boot/efi vfat rw 0 0",
+    "/dev/nvme0n1p3 /bootstrap ext4 rw 0 0",
     "tmpfs /run tmpfs rw 0 0",
     "/dev/sda1 /data ext4 rw 0 0",
     "/dev/sda1 /mnt/data-again ext4 rw 0 0",
     "/dev/loop3 /snap/core/1 squashfs ro 0 0",
     "/dev/sdb1 /mnt/my\\040drive ext4 rw 0 0",
   ].join("\n");
-  expect(mountsFromProc(mounts)).toEqual(["/", "/data", "/mnt/my drive"]);
+  expect(mountsFromProc(mounts)).toEqual(["/", "/bootstrap", "/data", "/mnt/my drive"]);
 });
 
 // ------------------------------------------------------------------ snapshot

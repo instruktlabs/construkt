@@ -15,11 +15,12 @@ import { probeReport, SshProber } from "./remotes.ts";
 import { serve } from "./server.ts";
 import { orient } from "./snapshot.ts";
 import { StorageProber } from "./storage.ts";
+import { LocalSystem } from "./system.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage: construkt <command> [options]
 
-Tells an agent where it is running: machine, load, reachable hosts, user and local time.
+Tells an agent where it is running: machine, load, reachable hosts, user, date and local time.
 
 commands:
   orient    print the snapshot
@@ -88,6 +89,8 @@ async function cmdOrient(args: string[]): Promise<number> {
   print(
     await orient(sections.length > 0 ? sections : undefined, values.format, {
       client: values.client,
+      // A one-shot call waits for disk kinds, so its first output has them.
+      system: new LocalSystem(undefined, undefined, { background: false }),
       store,
       prober: new SshProber(undefined, store),
       storage: new StorageProber(undefined, store),

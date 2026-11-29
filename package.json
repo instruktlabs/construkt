@@ -22,6 +22,7 @@
     "format": "biome check --write .",
     "test": "bun run build && bun test",
     "check": "bun run typecheck && bun run lint && bun run test",
+    "prepublishOnly": "bun run check",
     "trial": "bun trials/driver.ts",
     "report": "bun scripts/platform-report.ts"
   },

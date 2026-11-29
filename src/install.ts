@@ -118,12 +118,14 @@ export function serverCommand(options: CommandOptions = {}): string[] {
 
   const spec = source ? ["--package", source, NAME] : [NAME];
   if (runtime === "bun") return ["bunx", ...spec, verb];
-  // On Windows npx is a .cmd file, which most harnesses cannot start directly.
-  const npx = process.platform === "win32" ? ["cmd", "/c", "npx"] : ["npx"];
+  // On Windows npx is a .cmd file, which most harnesses cannot start directly;
+  // inside a POSIX shell (such as Claude Code's Git Bash hooks), `cmd /c` is
+  // mangled to `C:/`, whereas `npx` runs directly via Node's shell shim.
+  const npx = process.platform === "win32" && !forShell ? ["cmd", "/c", "npx"] : ["npx"];
   return [...npx, "-y", ...spec, verb];
 }
 
-/** Quote for display and for hook command lines; paths with spaces get double quotes. */
+/** Quote for display; paths with spaces get double quotes. */
 function quote(arg: string): string {
   if (arg.includes('"')) return `'${arg}'`;
   return arg === "" || arg.includes(" ") ? `"${arg}"` : arg;
@@ -131,6 +133,16 @@ function quote(arg: string): string {
 
 export function commandLine(argv: readonly string[]): string {
   return argv.map(quote).join(" ");
+}
+
+/** POSIX shell quoting for hook command lines (handles spaces, quotes, parens, $). */
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+export function shellCommandLine(argv: readonly string[]): string {
+  return argv.map(shellQuote).join(" ");
 }
 
 // ------------------------------------------------------------------ json files
@@ -309,7 +321,11 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
         describe: `run: ${commandLine(add)}`,
         apply: async () => {
           if (await cliHas(["claude", "mcp", "get", NAME])) {
-            await cli(["claude", "mcp", "remove", "--scope", "user", NAME], "remove the old entry");
+            // `mcp get` also matches project/local entries, so ignore a missing user-scope entry.
+            const binary = which("claude");
+            if (binary) {
+              await runner([binary, "mcp", "remove", "--scope", "user", NAME], { timeoutS: 30 });
+            }
           }
           return cli(add, "claude mcp add-json");
         },
@@ -320,7 +336,7 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     if (hook) {
       const settings = join(base, ".claude", "settings.json");
       const orient = serverCommand({ source, runtime, which, verb: "orient", forShell: true });
-      const line = commandLine([...orient, "--client", "claude-code-hook"]);
+      const line = shellCommandLine([...orient, "--client", "claude-code-hook"]);
       steps.push({
         describe: `add a SessionStart hook to ${settings} that runs: ${line}`,
         apply: () => addSessionHook(settings, line),
@@ -374,7 +390,6 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
         if (help && ok(help) && `${help.out}${help.err}`.includes("--global")) {
           return cli(add, "opencode mcp add");
         }
-        backup(file);
         return mergeJsonEntry(file, ["mcp", NAME], entry);
       },
     });
