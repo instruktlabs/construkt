@@ -128,6 +128,8 @@ export interface HistoryRow {
   /** UTC ISO time of the call. */
   ts: string;
   client?: string;
+  model?: string;
+  session?: string;
   age_s?: number;
 }
 

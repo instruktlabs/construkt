@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { callerFromEnv, callerFromMeta, normalizeFamily, parseHookPayload } from "../src/caller.ts";
+import { Store } from "../src/history.ts";
 import type { Runner } from "../src/proc.ts";
 import { SshProber } from "../src/remotes.ts";
 import {
@@ -308,6 +310,19 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(written.text).toContain("remotes.host.mini: added");
   });
 
+  test("orient correlates PreToolUse hook context with the MCP call in history", async () => {
+    const store = new Store(join(dir, "bridge.db"));
+    store.recordPendingContext(new Date(), {
+      client: "test-harness",
+      model: "claude-opus-5.5",
+      session: "348d1c5f-4185-4e04-90cf-e8f07a32eaab",
+    });
+    const client = await connect(mode, { store });
+    await call(client, "orient", { sections: ["time"] });
+    const second = (await call(client, "orient", { sections: ["history"] })).text;
+    expect(second).toContain("from test-harness (claude-opus-5.5, session 348d1c5f)");
+  });
+
   test("a call with malformed arguments is refused, not guessed at", async () => {
     const client = await connect(mode);
     const attempt = async () => {
@@ -354,5 +369,60 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(prompt.messages).toEqual([
       { role: "user", content: { type: "text", text: ORIENT_PROMPT } },
     ]);
+  });
+});
+
+describe("harness-agnostic caller identity", () => {
+  test("parseHookPayload handles converged schemas and Windows UTF-8 BOM", () => {
+    expect(
+      parseHookPayload(
+        '\ufeff{"session_id":"sess_123","model":"gpt-6.2-sol","hook_event_name":"PreToolUse","cwd":"/work"}',
+      ),
+    ).toEqual({
+      client: undefined,
+      model: "gpt-6.2-sol",
+      session: "sess_123",
+      cwd: "/work",
+      tool: undefined,
+      event: "PreToolUse",
+    });
+    expect(
+      parseHookPayload(
+        '{"conversationId":"conv_99","modelName":"gemini-4-neon","tool_name":"orient"}',
+      ),
+    ).toMatchObject({
+      session: "conv_99",
+      model: "gemini-4-neon",
+      tool: "orient",
+    });
+    expect(parseHookPayload("not json")).toEqual({});
+  });
+
+  test("normalizeFamily, callerFromEnv and callerFromMeta resolve across harnesses", () => {
+    expect(normalizeFamily("codex-mcp-client")).toBe("codex");
+    expect(normalizeFamily("antigravity-client")).toBe("antigravity");
+    expect(normalizeFamily("agy")).toBe("antigravity");
+    expect(normalizeFamily("Cursor")).toBe("cursor");
+    expect(callerFromEnv({ CODEX_THREAD_ID: "thr-42", CONSTRUKT_MODEL: "gpt-6.2-sol" })).toEqual({
+      client: undefined,
+      model: "gpt-6.2-sol",
+      session: "thr-42",
+    });
+    // Never a guess: the configured default model, generic names and undocumented
+    // variables are not read.
+    expect(
+      callerFromEnv({
+        ANTHROPIC_MODEL: "claude-opus-5-5",
+        MODEL_NAME: "resnet50",
+        session_id: "job-7",
+        CURSOR_SESSION_ID: "c-1",
+      }),
+    ).toEqual({ client: undefined, model: undefined, session: undefined });
+    expect(
+      callerFromMeta({ "vendor/sessionId": "s-99", "vendor/model": "claude-opus-5.5" }),
+    ).toEqual({
+      model: "claude-opus-5.5",
+      session: "s-99",
+    });
   });
 });

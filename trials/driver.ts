@@ -1063,15 +1063,28 @@ export interface RunContext extends PlanContext {
   candidate: Record<string, unknown>;
 }
 
-/** Calls in a construkt log, by the client name each was logged under. */
-export function callsByClient(statePath: string): Record<string, number> {
-  if (!existsSync(statePath)) return {};
-  const counts: Record<string, number> = {};
+/** Calls in a construkt log, by client, plus distinct models and session IDs seen. */
+export function callSummary(statePath: string): {
+  byClient: Record<string, number>;
+  models: string[];
+  sessions: string[];
+} {
+  if (!existsSync(statePath)) return { byClient: {}, models: [], sessions: [] };
+  const byClient: Record<string, number> = {};
+  const models = new Set<string>();
+  const sessions = new Set<string>();
   for (const row of new Store(statePath).recent(new Date(), 10_000).rows) {
     const client = row.client ?? "unknown";
-    counts[client] = (counts[client] ?? 0) + 1;
+    byClient[client] = (byClient[client] ?? 0) + 1;
+    if (row.model) models.add(row.model);
+    if (row.session) sessions.add(row.session);
   }
-  return counts;
+  return { byClient, models: [...models].sort(), sessions: [...sessions].sort() };
+}
+
+/** Calls in a construkt log, by the client name each was logged under. */
+export function callsByClient(statePath: string): Record<string, number> {
+  return callSummary(statePath).byClient;
 }
 
 function remoteRows(snapshot: unknown): SetupFindings["remotes"] {
@@ -1238,9 +1251,14 @@ export async function executeRun(plan: RunPlan, context: RunContext): Promise<Re
   const readTrialMaterial = TRIAL_MATERIAL.test(read(stdoutPath));
 
   let calls: Record<string, number> = {};
+  let callModels: string[] = [];
+  let callSessions: string[] = [];
   let callLogError: string | undefined;
   try {
-    calls = callsByClient(plan.trial.state);
+    const summary = callSummary(plan.trial.state);
+    calls = summary.byClient;
+    callModels = summary.models;
+    callSessions = summary.sessions;
   } catch (error) {
     callLogError = (error as Error).message;
   }
@@ -1286,7 +1304,13 @@ export async function executeRun(plan: RunPlan, context: RunContext): Promise<Re
     isolation: { mode: options.isolation, notes: plan.isolation },
     notIsolatedWouldInherit: inheritedSurface(context.realHome),
     provisioned,
-    orientCalls: { byClient: calls, ...countCalls(calls), logError: callLogError },
+    orientCalls: {
+      byClient: calls,
+      ...countCalls(calls),
+      models: callModels,
+      sessionIds: callSessions,
+      logError: callLogError,
+    },
     toolCalls: trace.toolCalls,
     readTrialMaterial,
     traceEvents: trace.events,

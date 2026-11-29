@@ -324,15 +324,68 @@ describe("harnesses", () => {
     expect(existsSync(join(home, ".codex"))).toBe(true);
   });
 
-  test("claude code project scope writes mcp json and hook", async () => {
+  test("claude code project scope writes mcp json and hooks", async () => {
     const runner = fakeCli().runner;
     await install("claude-code", { scope: "project", hook: true, runner, which, home, cwd });
 
     expect(read(join(cwd, ".mcp.json")).mcpServers.construkt.command).toBe("bunx");
     const settings = read(join(cwd, ".claude", "settings.json"));
-    const hook = settings.hooks.SessionStart[0].hooks[0];
-    expect(hook.command).toBe("bunx construkt orient --client claude-code-hook");
+    const startHook = settings.hooks.SessionStart[0].hooks[0];
+    expect(startHook.command).toBe("bunx construkt orient --client claude-code-hook --hook-stdin");
+    const preHook = settings.hooks.PreToolUse[0];
+    expect(preHook.matcher).toBe("mcp__construkt__orient");
+    expect(preHook.hooks[0].command).toBe("bunx construkt hook --client claude-code");
     expect(existsSync(join(cwd, ".claude", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
+  });
+
+  test("codex, cursor and gemini get their native hook schemas with --hook", async () => {
+    const cli = fakeCli();
+    await install("codex", { hook: true, runner: cli.runner, which, home, cwd, skill: false });
+    // Codex keeps events under "hooks" in hooks.json, with timeouts in seconds.
+    const codexHooks = read(join(home, ".codex", "hooks.json")).hooks;
+    expect(codexHooks.SessionStart[0].hooks[0].command).toBe(
+      "bunx construkt orient --client codex-hook --hook-stdin",
+    );
+    expect(codexHooks.PreToolUse[0].matcher).toBe("mcp__construkt__orient");
+    expect(codexHooks.PreToolUse[0].hooks[0]).toMatchObject({
+      command: "bunx construkt hook --client codex",
+      timeout: 5,
+    });
+
+    await install("cursor", {
+      scope: "project",
+      hook: true,
+      runner: cli.runner,
+      which,
+      home,
+      cwd,
+      skill: false,
+    });
+    const cursorHooks = read(join(cwd, ".cursor", "hooks.json"));
+    expect(cursorHooks.version).toBe(1);
+    expect(cursorHooks.hooks.sessionStart[0].command).toBe(
+      "bunx construkt orient --client cursor-hook --hook-stdin --hook-format cursor",
+    );
+    // No beforeMCPExecution: Cursor runs it for every server's tools, and wants a
+    // permission answer for each, which is not construkt's to give.
+    expect(cursorHooks.hooks).not.toHaveProperty("beforeMCPExecution");
+
+    await install("gemini", {
+      scope: "project",
+      hook: true,
+      runner: cli.runner,
+      which,
+      home,
+      cwd,
+      skill: false,
+    });
+    const geminiSettings = read(join(cwd, ".gemini", "settings.json"));
+    expect(geminiSettings.hooks.BeforeTool[0].matcher).toBe("mcp_construkt_orient");
+    // Gemini CLI takes the timeout in milliseconds.
+    expect(geminiSettings.hooks.BeforeTool[0].hooks[0]).toMatchObject({
+      command: "bunx construkt hook --client gemini",
+      timeout: 5000,
+    });
   });
 
   test("claude code user install succeeds even if mcp get matched a project entry", async () => {
@@ -425,7 +478,7 @@ describe("harnesses", () => {
   test("unsupported combinations are refused before anything changes", async () => {
     const refused: [string, { scope?: string; hook?: boolean }][] = [
       ["codex", { scope: "project" }],
-      ["cursor", { hook: true }],
+      ["vscode", { hook: true }],
       ["nope", {}],
     ];
     for (const [harness, options] of refused) {
@@ -453,7 +506,7 @@ describe("harnesses", () => {
     const settings = read(join(cwd, ".claude", "settings.json"));
     const command: string = settings.hooks.SessionStart[0].hooks[0].command;
     expect(command).toStartWith("bun ");
-    expect(command).toEndWith(" orient --client claude-code-hook");
+    expect(command).toEndWith(" orient --client claude-code-hook --hook-stdin");
     // Claude Code runs hooks through Git Bash on Windows, which strips backslashes.
     expect(command).not.toContain("\\");
     expect(command).toContain(bundle.replaceAll("\\", "/"));

@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { memorySkillFiles, SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
+import { type Caller, callerFromEnv, callerFromMeta, mergeCaller, sanitizeId } from "./caller.ts";
 import { applyChanges, ConfigError, describe, load as loadConfig } from "./config.ts";
 import { discover, type Sources } from "./discover.ts";
 import { Store } from "./history.ts";
@@ -98,13 +99,43 @@ export function clientName(mcp: McpServer, ctx: unknown): string | undefined {
       name = undefined;
     }
   }
-  if (typeof name !== "string") return undefined;
-  return (
-    name
-      .replace(/[^\p{L}\p{N}_ .:/@+-]/gu, "")
-      .trim()
-      .slice(0, 48) || undefined
+  return sanitizeId(name, 48);
+}
+
+/** Harness, model and session ID from protocol metadata, hook bridge, env and server defaults. */
+export function callerInfo(
+  mcp: McpServer,
+  ctx: unknown,
+  options: {
+    store?: CallLog;
+    defaults?: Caller;
+    now?: Date;
+    env?: Record<string, string | undefined>;
+  } = {},
+): Caller {
+  const request = (ctx as { mcpReq?: Record<string, unknown>; sessionId?: unknown } | undefined)
+    ?.mcpReq;
+  const envelope = request?.envelope as Record<string, unknown> | undefined;
+  const meta = request?._meta as Record<string, unknown> | undefined;
+  const protoClient = clientName(mcp, ctx);
+  const protoMeta = mergeCaller(
+    {
+      client: protoClient,
+      session: sanitizeId((ctx as { sessionId?: unknown } | undefined)?.sessionId, 96),
+    },
+    callerFromMeta(envelope),
+    callerFromMeta(meta),
   );
+  const hintClient = protoMeta.client ?? options.defaults?.client;
+  let pending: Caller | undefined;
+  if (options.store instanceof Store) {
+    try {
+      pending = options.store.takePendingContext(options.now ?? new Date(), hintClient);
+    } catch {
+      pending = undefined;
+    }
+  }
+  return mergeCaller(protoMeta, pending, callerFromEnv(options.env), options.defaults);
 }
 
 type SkillCatalog = Awaited<ReturnType<typeof SkillsExtension.load>>;
@@ -131,6 +162,8 @@ export interface ServerParts {
   sources?: Sources;
   store?: CallLog;
   skills?: SkillCatalog;
+  /** Default caller identity configured at server start (--client, --model, --session). */
+  caller?: Caller;
 }
 
 export function buildServer(parts: ServerParts = {}): McpServer {
@@ -181,10 +214,13 @@ export function buildServer(parts: ServerParts = {}): McpServer {
       annotations: { readOnlyHint: true },
       _meta: ALWAYS_LOAD,
     },
-    async ({ sections, format, fresh, detail }, ctx) =>
-      text(
+    async ({ sections, format, fresh, detail }, ctx) => {
+      const caller = callerInfo(mcp, ctx, { store, defaults: parts.caller });
+      return text(
         await orient(sections, format, {
-          client: clientName(mcp, ctx),
+          client: caller.client,
+          model: caller.model,
+          session: caller.session,
           system,
           prober,
           storage,
@@ -192,7 +228,8 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           fresh,
           detail,
         }),
-      ),
+      );
+    },
   );
 
   mcp.registerTool(
@@ -299,7 +336,7 @@ export function buildServer(parts: ServerParts = {}): McpServer {
 }
 
 /** Run over stdio. stdout carries protocol messages only; logs go to stderr. */
-export async function serve(): Promise<void> {
+export async function serve(caller?: Caller): Promise<void> {
   const system = new LocalSystem(undefined, undefined, { background: true });
   const store = new Store();
   const prober = new SshProber(undefined, store);
@@ -311,5 +348,5 @@ export async function serve(): Promise<void> {
   system.warm(loadConfig());
   const storage = new StorageProber(undefined, store, { background: true });
   const skills = await loadSkillCatalog();
-  serveStdio(() => buildServer({ system, store, prober, storage, skills }));
+  serveStdio(() => buildServer({ system, store, prober, storage, skills, caller }));
 }

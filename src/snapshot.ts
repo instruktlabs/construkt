@@ -36,6 +36,7 @@ export interface CallLog {
     format: string,
     client: string | undefined,
     keep: number,
+    meta?: { model?: string; session?: string },
   ): void;
 }
 
@@ -53,6 +54,8 @@ export interface SnapshotOptions {
 
 export interface OrientOptions extends SnapshotOptions {
   client?: string;
+  model?: string;
+  session?: string;
   cfg?: Config;
   /** The long text form: one line per disk with free space, one block per host. */
   detail?: boolean;
@@ -176,7 +179,14 @@ export async function orient(
   if (options.record !== false && options.store) {
     try {
       const { chosen } = pickSections(wanted, cfg);
-      options.store.recordCall(now, chosen, format, options.client, cfg.history_keep);
+      if (options.model || options.session) {
+        options.store.recordCall(now, chosen, format, options.client, cfg.history_keep, {
+          model: options.model,
+          session: options.session,
+        });
+      } else {
+        options.store.recordCall(now, chosen, format, options.client, cfg.history_keep);
+      }
     } catch {
       // A full disk or a locked file is not the agent's problem.
     }

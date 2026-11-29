@@ -224,6 +224,16 @@ a throwaway config and state file. No harness's model has been observed using
   (2.3 s here, then kept in `specs.json`); in the MCP server it runs in the
   background so it never delays a call, and warm-up subprocesses are cancelled if
   stdin closes early (the server exits about 0.2 s after).
+- **Hook context bridge:** `construkt hook` reads a hook's JSON on stdin
+  (`session_id` or `conversationId`, and `model` or `modelName` where the harness
+  sends one), keeps it for 10 s in `history.db`, and the next MCP `orient` from
+  the same harness family claims it. It took 0.16 s per hook here, and the next
+  call was logged as `from claude-code (claude-opus-5-5, session 348d1c5f)`. The
+  hook formats were checked against each harness's documentation on 2026-11-28:
+  Codex keeps events under `hooks` and asks the user to trust a hook with
+  `/hooks`; Gemini CLI takes timeouts in milliseconds and sends no model;
+  Claude Code sends the model only at session start; Cursor's
+  `beforeMCPExecution` runs for every server, so it is not used.
 - **Remote disks, live:** the CachyOS host reported `disk / 473 GB, 71% used` in
   the same ssh call as everything else, with no change in its 0.27 s.
 - **Two ssh names for one machine** are added once: the probe reports the

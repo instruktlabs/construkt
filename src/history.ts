@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
+import { type Caller, normalizeFamily } from "./caller.ts";
 import { statePath } from "./config.ts";
 import type { History } from "./model.ts";
 import { stamp } from "./timeinfo.ts";
@@ -22,7 +23,9 @@ CREATE TABLE IF NOT EXISTS calls (
     ts TEXT NOT NULL,
     sections TEXT NOT NULL,
     format TEXT NOT NULL,
-    client TEXT
+    client TEXT,
+    model TEXT,
+    session TEXT
 );
 CREATE TABLE IF NOT EXISTS remotes (
     name TEXT PRIMARY KEY,
@@ -31,6 +34,15 @@ CREATE TABLE IF NOT EXISTS remotes (
     up INTEGER NOT NULL,
     payload TEXT NOT NULL,
     last_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS pending_context (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    family TEXT,
+    client TEXT,
+    model TEXT,
+    session TEXT,
+    cwd TEXT
 );
 `;
 
@@ -111,6 +123,14 @@ export class Store {
     this.#busyMs = Math.round(busyTimeoutS * 1000);
   }
 
+  #migrate(db: Database): void {
+    const columns = new Set(
+      query(db, "PRAGMA table_info(calls)", (info) => info.all()).map((row) => String(row.name)),
+    );
+    if (!columns.has("model")) db.exec("ALTER TABLE calls ADD COLUMN model TEXT");
+    if (!columns.has("session")) db.exec("ALTER TABLE calls ADD COLUMN session TEXT");
+  }
+
   #open(): Database {
     const Database = databaseClass();
     // Recover if the state file or its folder was deleted while a server was running.
@@ -126,6 +146,7 @@ export class Store {
           // some filesystems cannot do WAL; the default journal still works
         }
         db.exec(SCHEMA);
+        this.#migrate(db);
         this.#ready = true;
       }
     } catch (error) {
@@ -181,13 +202,22 @@ export class Store {
     format: string,
     client: string | undefined,
     keep: number,
+    meta?: { model?: string; session?: string },
   ): void {
     this.#write((db) => {
       if (keep > 0) {
         query(
           db,
-          "INSERT INTO calls (ts, sections, format, client) VALUES (?, ?, ?, ?)",
-          (insert) => insert.run(stamp(now), sections.join(","), format, client ?? null),
+          "INSERT INTO calls (ts, sections, format, client, model, session) VALUES (?, ?, ?, ?, ?, ?)",
+          (insert) =>
+            insert.run(
+              stamp(now),
+              sections.join(","),
+              format,
+              client ?? null,
+              meta?.model ?? null,
+              meta?.session ?? null,
+            ),
         );
       }
       query(
@@ -204,22 +234,82 @@ export class Store {
       const count = query(db, "SELECT COUNT(*) AS n FROM calls WHERE ts >= ?", (select) =>
         select.get(dayAgo),
       );
-      const rows = query(db, "SELECT ts, client FROM calls ORDER BY id DESC LIMIT ?", (select) =>
-        select.all(Math.max(0, show)),
+      const rows = query(
+        db,
+        "SELECT ts, client, model, session FROM calls ORDER BY id DESC LIMIT ?",
+        (select) => select.all(Math.max(0, show)),
       );
       return {
         count_24h: Number(count?.n ?? 0),
         rows: rows.map((row) => {
           const ts = String(row.ts);
           const age = Math.floor((now.getTime() - new Date(ts).getTime()) / 1000);
-          return {
+          const entry: History["rows"][number] = {
             ts,
             client: row.client === null || row.client === undefined ? undefined : `${row.client}`,
             age_s: Number.isFinite(age) ? Math.max(0, age) : undefined,
           };
+          if (row.model !== null && row.model !== undefined && `${row.model}`) {
+            entry.model = `${row.model}`;
+          }
+          if (row.session !== null && row.session !== undefined && `${row.session}`) {
+            entry.session = `${row.session}`;
+          }
+          return entry;
         }),
       };
     });
+  }
+
+  // ------------------------------------------------------ hook context bridge
+
+  /** Record short-lived session/model metadata from a PreToolUse/BeforeTool hook. */
+  recordPendingContext(now: Date, ctx: Caller & { cwd?: string }): void {
+    const expiry = stamp(new Date(now.getTime() - 30_000));
+    const family = normalizeFamily(ctx.client);
+    this.#write((db) => {
+      query(db, "DELETE FROM pending_context WHERE ts < ?", (prune) => prune.run(expiry));
+      query(
+        db,
+        "INSERT INTO pending_context (ts, family, client, model, session, cwd) VALUES (?, ?, ?, ?, ?, ?)",
+        (insert) =>
+          insert.run(
+            stamp(now),
+            family ?? null,
+            ctx.client ?? null,
+            ctx.model ?? null,
+            ctx.session ?? null,
+            ctx.cwd ?? null,
+          ),
+      );
+    });
+  }
+
+  /** Atomically claim the newest fresh hook context matching this harness family, if any. */
+  takePendingContext(now: Date, client: string | undefined, maxAgeS = 10): Caller | undefined {
+    const cutoff = stamp(new Date(now.getTime() - maxAgeS * 1000));
+    const expiry = stamp(new Date(now.getTime() - 30_000));
+    const family = normalizeFamily(client);
+    let found: Caller | undefined;
+    this.#write((db) => {
+      query(db, "DELETE FROM pending_context WHERE ts < ?", (prune) => prune.run(expiry));
+      const row = query(
+        db,
+        "SELECT id, client, model, session FROM pending_context " +
+          "WHERE ts >= ? AND (? IS NULL OR family IS NULL OR family = ?) " +
+          "ORDER BY id DESC LIMIT 1",
+        (select) => select.get(cutoff, family ?? null, family ?? null),
+      );
+      if (!row) return;
+      query(db, "DELETE FROM pending_context WHERE id = ?", (del) => del.run(row.id!));
+      found = {
+        client: row.client === null || row.client === undefined ? undefined : String(row.client),
+        model: row.model === null || row.model === undefined ? undefined : String(row.model),
+        session:
+          row.session === null || row.session === undefined ? undefined : String(row.session),
+      };
+    });
+    return found;
   }
 
   // ---------------------------------------------------------------- remotes

@@ -1,5 +1,6 @@
 /** Turn a Snapshot into the short labeled text an agent reads, or into JSON. */
 
+import { shortSession } from "./caller.ts";
 import type {
   Disk,
   Env,
@@ -304,6 +305,10 @@ function historyBlock(history: History, zone: string): string[] {
     let text = formatStamp(row.ts, zone);
     if (index === 0 && known(row.age_s)) text += ` (${fmtDuration(row.age_s)} ago)`;
     if (row.client) text += ` from ${row.client}`;
+    const meta: string[] = [];
+    if (row.model) meta.push(row.model);
+    if (row.session) meta.push(`session ${shortSession(row.session)}`);
+    if (meta.length > 0) text += ` (${meta.join(", ")})`;
     lines.push(`  ${index === 0 ? "last" : "prev"}: ${text}`);
   });
   return lines;

@@ -210,6 +210,37 @@ test("history states", () => {
   );
   const note = { count_24h: 0, rows: [], note: "unavailable (database is locked)" };
   expect(renderText(snap({ history: note }))).toBe("history: unavailable (database is locked)");
+  const rich = snap({
+    tz: ZONE,
+    history: {
+      count_24h: 2,
+      rows: [
+        {
+          ts: "2026-11-28T14:15:00+00:00",
+          client: "codex-mcp-client",
+          model: "gpt-6.2-sol",
+          session: "348d1c5f-4185-4e04-90cf-e8f07a32eaab",
+          age_s: 120,
+        },
+        {
+          ts: "2026-11-28T13:00:00+00:00",
+          client: "hermes",
+          session: "sess_91bc2a",
+        },
+      ],
+    },
+  });
+  expect(renderText(rich)).toBe(
+    [
+      "history: 2 calls in the last 24h",
+      "  last: 2026-11-28 09:15 EST (2m ago) from codex-mcp-client (gpt-6.2-sol, session 348d1c5f)",
+      "  prev: 2026-11-28 08:00 EST from hermes (session sess_91bc2a)",
+    ].join("\n"),
+  );
+  // JSON preserves the full untruncated session ID.
+  expect(JSON.parse(renderJson(rich)).history.rows[0].session).toBe(
+    "348d1c5f-4185-4e04-90cf-e8f07a32eaab",
+  );
 });
 
 test("size and duration formatting", () => {

@@ -134,8 +134,18 @@ Also `antigravity`, `cline`, `gemini` and `vscode`. Options:
 - `--runtime bun|node` picks what runs it. The default is Bun when it is on
   `PATH`, otherwise Node.
 - `--scope project` writes project-level config where the harness has one.
-- `--hook` (Claude Code) adds a SessionStart hook that puts the snapshot in
-  context before the first turn.
+- `--hook` (`claude-code`, `codex`, `cursor`, `gemini`) adds lifecycle hooks, so
+  the invocation log says which session, and where the harness says it, which
+  model, called `orient`:
+  - a session-start snapshot (Claude Code, Codex, Cursor);
+  - a hook before each `orient` call that hands the session id to it (Claude
+    Code, Codex, Gemini CLI). The model comes along only where the hook is told
+    it: Codex always, Claude Code only at session start, Gemini CLI never.
+  Codex runs a new hook only after you trust it with `/hooks`. Cursor gets no
+  per-call hook: its `beforeMCPExecution` runs for every server's tools and
+  answers whether each may run, which is not construkt's to decide. Other
+  harnesses can call `construkt hook --client <harness>` from their own hooks
+  or plugins.
 - `--dry-run` prints what would change and touches nothing.
 
 Where the harness has its own `mcp add` command, the installer runs it. Otherwise
@@ -151,7 +161,8 @@ construkt orient [-s time,env] [-f json]   print the snapshot
 construkt discover [--test]                list machines and storage to add; --test tries them
 construkt probe <host>                     test a host over ssh
 construkt config show | path | set k=v     read or edit the config
-construkt serve                            run the MCP server over stdio
+construkt hook [--client <name>]           pass a hook's session (and model) to the next orient
+construkt serve [--client <name>]          run the MCP server over stdio
 ```
 
 ## Configuration

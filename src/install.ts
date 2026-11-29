@@ -39,6 +39,7 @@ export const HARNESSES = [
   "opencode",
   "cline",
 ] as const;
+export const HOOK_HARNESSES = ["claude-code", "codex", "cursor", "gemini"] as const;
 export const RUNTIMES = ["bun", "node"] as const;
 export const BUNDLE = "construkt.mjs";
 const HOOK_MATCHER = "startup|resume|clear|compact";
@@ -211,36 +212,99 @@ export function mergeJsonEntry(path: string, keys: string[], entry: Json): strin
   return `${path}: ${before === undefined ? "added" : "updated"} ${keys.join(".")}`;
 }
 
-/** Append a Claude Code SessionStart hook that prints the snapshot into context. */
-export function addSessionHook(path: string, command: string): string {
-  const hook = { type: "command", command, timeout: 20 };
-  const group = { matcher: HOOK_MATCHER, hooks: [hook] };
-  const data = loadJson(path, { hooks: { SessionStart: [group] } });
-  data.hooks ??= {};
-  const hooks = data.hooks;
-  if (!isObject(hooks))
-    throw new InstallError(`${path}: "hooks" is not an object; left untouched.`);
-  hooks.SessionStart ??= [];
-  const groups = hooks.SessionStart;
-  if (!Array.isArray(groups)) {
-    throw new InstallError(`${path}: "hooks.SessionStart" is not a list; left untouched.`);
+/**
+ * Add or update a hook group in a Claude/Codex/Gemini-style JSON hooks file, at
+ * `rootKeys` (`["hooks", event]` in all three). Claude Code and Codex take the
+ * timeout in seconds, Gemini CLI in milliseconds.
+ */
+export function addHookGroup(
+  path: string,
+  rootKeys: string[],
+  matcher: string,
+  command: string,
+  verb: "orient" | "hook",
+  timeoutUnit: "s" | "ms" = "s",
+): string {
+  const seconds = verb === "orient" ? 20 : 5;
+  const hook = {
+    type: "command",
+    command,
+    timeout: timeoutUnit === "ms" ? seconds * 1000 : seconds,
+  };
+  const group = matcher ? { matcher, hooks: [hook] } : { hooks: [hook] };
+  const snippet = rootKeys.reduceRight<Json>((inner, key) => ({ [key]: inner }), [
+    group,
+  ] as unknown as Json);
+  const data = loadJson(path, snippet);
+  let container = data;
+  for (const key of rootKeys.slice(0, -1)) {
+    container[key] ??= {};
+    const child = container[key];
+    if (!isObject(child))
+      throw new InstallError(`${path}: "${key}" is not an object; left untouched.`);
+    container = child;
   }
+  const event = rootKeys[rootKeys.length - 1]!;
+  container[event] ??= [];
+  const groups = container[event];
+  if (!Array.isArray(groups)) {
+    throw new InstallError(`${path}: "${rootKeys.join(".")}" is not a list; left untouched.`);
+  }
+  const verbPattern = new RegExp(`\\b${verb}\\b`);
   for (const existing of groups) {
     const items = isObject(existing) && Array.isArray(existing.hooks) ? existing.hooks : [];
     for (const item of items) {
       if (!isObject(item)) continue;
       const line = String(item.command ?? "");
-      // Matches this version's command and the ones earlier versions wrote.
-      if (!line.includes(HOOK_MARKER) || !/\borient\b/.test(line)) continue;
-      if (line === command) return `${path}: SessionStart hook already present`;
+      if (!line.includes(HOOK_MARKER) || !verbPattern.test(line)) continue;
+      if (line === command) return `${path}: ${event} hook already present`;
       item.command = command;
       writeJson(path, data);
-      return `${path}: updated the SessionStart hook`;
+      return `${path}: updated the ${event} hook`;
     }
   }
   groups.push(group);
   writeJson(path, data);
-  return `${path}: added a SessionStart hook`;
+  return `${path}: added a ${event} hook`;
+}
+
+/** Append a Claude Code SessionStart hook that prints the snapshot into context. */
+export function addSessionHook(path: string, command: string): string {
+  return addHookGroup(path, ["hooks", "SessionStart"], HOOK_MATCHER, command, "orient");
+}
+
+/** Add or update a hook entry in Cursor's `hooks.json` (`version: 1`, `hooks.<event>`). */
+export function addCursorHook(
+  path: string,
+  event: string,
+  command: string,
+  verb: "orient" | "hook",
+): string {
+  const entry = { command, timeout: verb === "orient" ? 20 : 5 };
+  const data = loadJson(path, { version: 1, hooks: { [event]: [entry] } });
+  data.version ??= 1;
+  data.hooks ??= {};
+  if (!isObject(data.hooks)) {
+    throw new InstallError(`${path}: "hooks" is not an object; left untouched.`);
+  }
+  data.hooks[event] ??= [];
+  const list = data.hooks[event];
+  if (!Array.isArray(list)) {
+    throw new InstallError(`${path}: "hooks.${event}" is not a list; left untouched.`);
+  }
+  const verbPattern = new RegExp(`\\b${verb}\\b`);
+  for (const item of list) {
+    if (!isObject(item)) continue;
+    const line = String(item.command ?? "");
+    if (!line.includes(HOOK_MARKER) || !verbPattern.test(line)) continue;
+    if (line === command) return `${path}: ${event} hook already present`;
+    item.command = command;
+    writeJson(path, data);
+    return `${path}: updated the ${event} hook`;
+  }
+  list.push(entry);
+  writeJson(path, data);
+  return `${path}: added a ${event} hook`;
 }
 
 // ----------------------------------------------------------------------- skill
@@ -313,6 +377,24 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     });
   };
 
+  if (hook && !(HOOK_HARNESSES as readonly string[]).includes(harness)) {
+    throw new InstallError(
+      `--hook is supported for: ${HOOK_HARNESSES.join(", ")}. For other harnesses, ` +
+        "call `construkt hook --client <harness>` from your plugin or lifecycle script.",
+    );
+  }
+
+  const orientHook = (extra: string[]) =>
+    shellCommandLine([
+      ...serverCommand({ source, runtime, which, verb: "orient", forShell: true }),
+      ...extra,
+    ]);
+  const bridgeHook = (extra: string[]) =>
+    shellCommandLine([
+      ...serverCommand({ source, runtime, which, verb: "hook", forShell: true }),
+      ...extra,
+    ]);
+
   if (harness === "claude-code") {
     skillRoot = join(base, ".claude", "skills");
     if (user) {
@@ -335,15 +417,18 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     }
     if (hook) {
       const settings = join(base, ".claude", "settings.json");
-      const orient = serverCommand({ source, runtime, which, verb: "orient", forShell: true });
-      const line = shellCommandLine([...orient, "--client", "claude-code-hook"]);
+      const startLine = orientHook(["--client", "claude-code-hook", "--hook-stdin"]);
+      const preLine = bridgeHook(["--client", "claude-code"]);
       steps.push({
-        describe: `add a SessionStart hook to ${settings} that runs: ${line}`,
-        apply: () => addSessionHook(settings, line),
+        describe: `add a SessionStart hook to ${settings} that runs: ${startLine}`,
+        apply: () => addSessionHook(settings, startLine),
+      });
+      steps.push({
+        describe: `add a PreToolUse hook to ${settings} that runs: ${preLine}`,
+        apply: () =>
+          addHookGroup(settings, ["hooks", "PreToolUse"], `mcp__${NAME}__orient`, preLine, "hook"),
       });
     }
-  } else if (hook) {
-    throw new InstallError("--hook is only supported for claude-code");
   }
 
   if (harness === "codex") {
@@ -365,6 +450,24 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
         return cli(add, "codex mcp add");
       },
     });
+    if (hook) {
+      const hooksFile = join(codexHome, "hooks.json");
+      const startLine = orientHook(["--client", "codex-hook", "--hook-stdin"]);
+      const preLine = bridgeHook(["--client", "codex"]);
+      // Codex keeps events under "hooks" in hooks.json, and runs a new or changed
+      // hook only after the user trusts it with /hooks.
+      const trust = " (Codex runs it once you trust it with /hooks)";
+      steps.push({
+        describe: `add a SessionStart hook to ${hooksFile} that runs: ${startLine}${trust}`,
+        apply: () =>
+          `${addHookGroup(hooksFile, ["hooks", "SessionStart"], "", startLine, "orient")}${trust}`,
+      });
+      steps.push({
+        describe: `add a PreToolUse hook to ${hooksFile} that runs: ${preLine}${trust}`,
+        apply: () =>
+          `${addHookGroup(hooksFile, ["hooks", "PreToolUse"], `mcp__${NAME}__orient`, preLine, "hook")}${trust}`,
+      });
+    }
   } else if (harness === "opencode") {
     const add = ["opencode", "mcp", "add", ...(user ? ["--global"] : []), NAME, "--", ...argv];
     // OpenCode keeps its config in ~/.config/opencode on every platform. Every
@@ -394,7 +497,23 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
       },
     });
   } else if (harness === "gemini") {
-    jsonStep(join(base, ".gemini", "settings.json"), ["mcpServers", NAME], bare);
+    const settings = join(base, ".gemini", "settings.json");
+    jsonStep(settings, ["mcpServers", NAME], bare);
+    if (hook) {
+      const preLine = bridgeHook(["--client", "gemini"]);
+      steps.push({
+        describe: `add a BeforeTool hook to ${settings} that runs: ${preLine}`,
+        apply: () =>
+          addHookGroup(
+            settings,
+            ["hooks", "BeforeTool"],
+            `mcp_${NAME}_orient`,
+            preLine,
+            "hook",
+            "ms",
+          ),
+      });
+    }
   } else if (harness === "antigravity") {
     if (!user) throw new InstallError("antigravity is configured per user; use --scope user");
     // The CLI (agy) and the desktop app read this one file. The skill stays in
@@ -429,6 +548,23 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     }
   } else if (harness === "cursor") {
     jsonStep(join(base, ".cursor", "mcp.json"), ["mcpServers", NAME], stdio);
+    if (hook) {
+      const hooksFile = join(base, ".cursor", "hooks.json");
+      const startLine = orientHook([
+        "--client",
+        "cursor-hook",
+        "--hook-stdin",
+        "--hook-format",
+        "cursor",
+      ]);
+      // Only sessionStart. Cursor's beforeMCPExecution cannot be limited to one
+      // server: it would start construkt on every MCP call, and its answer is a
+      // permission decision for each of them, which is not construkt's to make.
+      steps.push({
+        describe: `add a sessionStart hook to ${hooksFile} that runs: ${startLine}`,
+        apply: () => addCursorHook(hooksFile, "sessionStart", startLine, "orient"),
+      });
+    }
   } else if (harness === "vscode") {
     if (user) {
       const entry = { ...stdio, tools: ["*"] };

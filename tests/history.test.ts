@@ -210,8 +210,38 @@ test("store recovers if its database file or folder is deleted while running", (
 
   rmSync(folder, { recursive: true, force: true });
   expect(store.recent(NOW, 2).count_24h).toBe(0);
-  store.recordCall(NOW, ["time"], "text", "codex", 200);
+  store.recordCall(NOW, ["time"], "text", "codex", 200, {
+    model: "gpt-6.2-sol",
+    session: "sess_12345678",
+  });
   const history = store.recent(NOW, 2);
   expect(history.count_24h).toBe(1);
-  expect(history.rows[0]).toMatchObject({ client: "codex" });
+  expect(history.rows[0]).toMatchObject({
+    client: "codex",
+    model: "gpt-6.2-sol",
+    session: "sess_12345678",
+  });
+});
+
+test("pending hook context matches by harness family, expires, and is claimed once", () => {
+  const store = new Store(join(dir, "hook.db"));
+  store.recordPendingContext(NOW, {
+    client: "codex",
+    model: "gpt-6.2-sol",
+    session: "sess_abc123",
+    cwd: "/work",
+  });
+  // Different harness does not steal Codex's ticket.
+  expect(store.takePendingContext(at(2 * SECOND), "claude-code")).toBeUndefined();
+  // Codex's MCP client name ("codex-mcp-client") shares the "codex" family.
+  expect(store.takePendingContext(at(2 * SECOND), "codex-mcp-client")).toEqual({
+    client: "codex",
+    model: "gpt-6.2-sol",
+    session: "sess_abc123",
+  });
+  // Claimed once: a second call sees nothing.
+  expect(store.takePendingContext(at(3 * SECOND), "codex-mcp-client")).toBeUndefined();
+  // Stale tickets (>10 s) are ignored.
+  store.recordPendingContext(NOW, { client: "cursor", session: "old_sess" });
+  expect(store.takePendingContext(at(15 * SECOND), "Cursor")).toBeUndefined();
 });

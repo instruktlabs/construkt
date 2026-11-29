@@ -328,9 +328,54 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
     expect(plan.out).toContain("would copy the construkt-setup skill to");
     expect(existsSync(join(dir, ".cursor"))).toBe(false);
 
-    const hook = await runBundle(runtime, ["install", "cursor", "--hook", "--dry-run"]);
+    const hook = await runBundle(runtime, ["install", "vscode", "--hook", "--dry-run"]);
     expect(hook.code).toBe(1);
-    expect(hook.err).toContain("--hook is only supported for claude-code");
+    expect(hook.err).toContain("--hook is supported for:");
+  }, 30_000);
+
+  it("bridges PreToolUse hook stdin metadata into the next MCP orient call", async () => {
+    const hooked = await runBundle(
+      runtime,
+      ["hook", "--client", "cursor"],
+      '{"session_id":"sess-bridge-99","model":"claude-opus-5.5"}',
+    );
+    expect(hooked.code).toBe(0);
+    // The hook only records; it never answers whether the tool may run.
+    expect(hooked.out.trim()).toBe("{}");
+
+    const run = await converse(runtime, [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "orient",
+          arguments: { sections: ["time"] },
+          _meta: {
+            ...modernMeta,
+            "io.modelcontextprotocol/clientInfo": { name: "Cursor", version: "3.32" },
+          },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "orient",
+          arguments: { sections: ["history"] },
+          _meta: {
+            ...modernMeta,
+            "io.modelcontextprotocol/clientInfo": { name: "Cursor", version: "3.32" },
+          },
+        },
+      },
+    ]);
+    expect(run.code).toBe(0);
+    const second = run.replies[1] as { result: { content: { text: string }[] } };
+    expect(second.result.content[0]!.text).toContain(
+      "from Cursor (claude-opus-5.5, session sess-bridge-99)",
+    );
   }, 30_000);
 
   it("refuses to probe something that is not a host name", async () => {

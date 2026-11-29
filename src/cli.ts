@@ -7,10 +7,11 @@
  */
 
 import { parseArgs } from "node:util";
+import { callerFromEnv, mergeCaller, parseHookPayload } from "./caller.ts";
 import { applyChanges, ConfigError, configPath, describe, load as loadConfig } from "./config.ts";
 import { candidates, discover } from "./discover.ts";
 import { Store } from "./history.ts";
-import { HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
+import { HARNESSES, HOOK_HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
 import { probeReport, SshProber } from "./remotes.ts";
 import { serve } from "./server.ts";
 import { orient } from "./snapshot.ts";
@@ -28,9 +29,20 @@ commands:
               -f, --format <fmt>     text (default) or json
               --fresh                re-check hosts and storage instead of using kept answers
               --detail               every disk with free space, each host and target in full
-              --client <name>        name recorded in the invocation log (default: cli)
+              --client <name>        harness/client name in the invocation log (default: cli)
+              --model <name>         active model name recorded in the invocation log
+              --session <id>         session ID recorded in the invocation log
+              --hook-stdin           read session_id/model JSON from stdin (lifecycle hooks)
+              --hook-format <fmt>    text (default) or cursor (JSON additional_context)
               --no-log               do not record this call
   serve     run the MCP server over stdio
+              --client <name>        fallback harness/client name when MCP omits clientInfo
+              --model <name>         default model name recorded in the invocation log
+              --session <id>         default session ID recorded in the invocation log
+  hook      record PreToolUse/BeforeTool hook context from stdin JSON for the next orient call
+              --client <name>        harness name (claude-code, codex, cursor, gemini, ...)
+              --model <name>         active model name (overrides stdin)
+              --session <id>         active session ID (overrides stdin)
   probe <host>
             test whether a host is reachable over ssh
               --timeout <seconds>    connect timeout (default: 5)
@@ -46,8 +58,7 @@ commands:
               --from <source>        a checkout directory, a built bundle, or a package
                                      spec, instead of the published package
               --runtime <name>       ${RUNTIMES.join(" or ")} (default: bun when installed)
-              --hook                 claude-code only: add a SessionStart hook that
-                                     prints the snapshot
+              --hook                 add lifecycle hooks (${HOOK_HARNESSES.join(", ")})
               --no-skill             do not copy the setup skill
               --dry-run              print what would change, do nothing
 
@@ -72,11 +83,47 @@ function parse<T extends NonNullable<Parameters<typeof parseArgs>[0]>["options"]
   }
 }
 
+/** Read piped stdin up to 64 KiB with a short deadline so an interactive TTY never hangs. */
+function readHookStdin(timeoutMs = 250): Promise<string> {
+  if (process.stdin.isTTY) return Promise.resolve("");
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      process.stdin.removeListener("data", onData);
+      process.stdin.removeListener("end", finish);
+      process.stdin.removeListener("error", finish);
+      process.stdin.pause();
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += buf.length;
+      if (total <= 65_536) chunks.push(buf);
+      else finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref();
+    process.stdin.on("data", onData);
+    process.stdin.once("end", finish);
+    process.stdin.once("error", finish);
+    process.stdin.resume();
+  });
+}
+
 async function cmdOrient(args: string[]): Promise<number> {
   const { values } = parse(args, {
     sections: { type: "string", short: "s" },
     format: { type: "string", short: "f", default: "text" },
-    client: { type: "string", default: process.env.CONSTRUKT_CLIENT || "cli" },
+    client: { type: "string" },
+    model: { type: "string" },
+    session: { type: "string" },
+    "hook-stdin": { type: "boolean", default: false },
+    "hook-format": { type: "string", default: "text" },
     fresh: { type: "boolean", default: false },
     detail: { type: "boolean", default: false },
     "no-log": { type: "boolean", default: false },
@@ -84,21 +131,73 @@ async function cmdOrient(args: string[]): Promise<number> {
   if (values.format !== "text" && values.format !== "json") {
     throw new UsageError("--format must be text or json");
   }
+  if (values["hook-format"] !== "text" && values["hook-format"] !== "cursor") {
+    throw new UsageError("--hook-format must be text or cursor");
+  }
+  const hook = values["hook-stdin"] ? parseHookPayload(await readHookStdin()) : undefined;
+  const caller = mergeCaller(
+    { client: values.client, model: values.model, session: values.session },
+    hook,
+    callerFromEnv(),
+    { client: "cli" },
+  );
   const sections = (values.sections ?? "").split(",").filter((item) => item.trim());
   const store = new Store();
+  const output = await orient(sections.length > 0 ? sections : undefined, values.format, {
+    client: caller.client,
+    model: caller.model,
+    session: caller.session,
+    // A one-shot call waits for disk kinds, so its first output has them.
+    system: new LocalSystem(undefined, undefined, { background: false }),
+    store,
+    prober: new SshProber(undefined, store),
+    storage: new StorageProber(undefined, store),
+    fresh: values.fresh,
+    detail: values.detail,
+    record: !values["no-log"],
+  });
   print(
-    await orient(sections.length > 0 ? sections : undefined, values.format, {
-      client: values.client,
-      // A one-shot call waits for disk kinds, so its first output has them.
-      system: new LocalSystem(undefined, undefined, { background: false }),
-      store,
-      prober: new SshProber(undefined, store),
-      storage: new StorageProber(undefined, store),
-      fresh: values.fresh,
-      detail: values.detail,
-      record: !values["no-log"],
-    }),
+    values["hook-format"] === "cursor" ? JSON.stringify({ additional_context: output }) : output,
   );
+  return 0;
+}
+
+async function cmdServe(args: string[]): Promise<number> {
+  const { values } = parse(args, {
+    client: { type: "string" },
+    model: { type: "string" },
+    session: { type: "string" },
+  });
+  const caller = mergeCaller({
+    client: values.client,
+    model: values.model,
+    session: values.session,
+  });
+  await serve(caller);
+  return 0;
+}
+
+async function cmdHook(args: string[]): Promise<number> {
+  const { values } = parse(args, {
+    client: { type: "string" },
+    model: { type: "string" },
+    session: { type: "string" },
+  });
+  const payload = parseHookPayload(await readHookStdin());
+  const caller = mergeCaller(
+    { client: values.client, model: values.model, session: values.session },
+    payload,
+    callerFromEnv(),
+  );
+  if (caller.client || caller.model || caller.session) {
+    try {
+      new Store().recordPendingContext(new Date(), { ...caller, cwd: payload.cwd });
+    } catch {
+      // Never block an agent tool call if the state store is unavailable.
+    }
+  }
+  // An empty object: the hook only records, and never decides whether the tool may run.
+  print("{}");
   return 0;
 }
 
@@ -217,9 +316,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       case "orient":
         return await cmdOrient(rest);
       case "serve":
-        if (rest.length > 0) throw new UsageError("serve takes no arguments");
-        await serve();
-        return 0;
+        return await cmdServe(rest);
+      case "hook":
+        return await cmdHook(rest);
       case "probe":
         return await cmdProbe(rest);
       case "discover":
