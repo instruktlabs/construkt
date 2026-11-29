@@ -1,6 +1,6 @@
 {
   "name": "@instruktlabs/construkt",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server that tells an agent where it is running: machine, load, reachable hosts, user and local time.",
   "keywords": [
     "mcp",
