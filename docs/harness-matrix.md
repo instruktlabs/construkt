@@ -51,6 +51,14 @@ the real harness.
   - Claude Code runs hook commands through Git Bash on Windows. A backslash path
     in the command lost its separators and the hook failed with `os error 2`.
     The installer now writes hook paths with forward slashes.
+- **Both hooks, live (2026-11-28):** `install claude-code --scope project --hook`
+  from a checkout, then two headless sessions (`claude -p`, Haiku, only the
+  project's settings and `.mcp.json` loaded, about 8 s and under a cent each).
+  In each, the SessionStart hook and the model's MCP `orient` call were logged
+  under the session id Claude Code reported. A marker added to the PreToolUse
+  hook's command showed up on the `orient` row, so that hook ran before the call
+  and its context was claimed by it. Claude Code sent no `model` at session
+  start in either run, so none was logged.
 
 ## OpenCode 2.4.2
 
@@ -232,8 +240,10 @@ a throwaway config and state file. No harness's model has been observed using
   hook formats were checked against each harness's documentation on 2026-11-28:
   Codex keeps events under `hooks` and asks the user to trust a hook with
   `/hooks`; Gemini CLI takes timeouts in milliseconds and sends no model;
-  Claude Code sends the model only at session start; Cursor's
-  `beforeMCPExecution` runs for every server, so it is not used.
+  Claude Code sends the model only at session start, and in two live sessions
+  not even then (see Claude Code above, where both hooks were seen to fire);
+  Cursor's `beforeMCPExecution` runs for every server, so it is not used. Codex,
+  Gemini CLI and Cursor hooks have not run live yet.
 - **Remote disks, live:** the CachyOS host reported `disk / 473 GB, 71% used` in
   the same ssh call as everything else, with no change in its 0.27 s.
 - **Two ssh names for one machine** are added once: the probe reports the
