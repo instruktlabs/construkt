@@ -136,7 +136,7 @@ globally. Options:
 
 - `--from <dir | file | package spec>` launches from somewhere other than the
   published package: a checkout (its `dist/construkt.mjs` is run directly), a
-  built bundle, or a spec that `bunx` and `npx` accept, such as `construkt@0.2.0`
+  built bundle, or a spec that `bunx` and `npx` accept, such as `construkt@0.1.0`
   to pin a version.
   From a checkout: `bun run build`, then
   `bun dist/construkt.mjs install claude-code --from .`

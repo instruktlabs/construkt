@@ -3,11 +3,12 @@
 What each harness actually showed its model, measured on 2026-11-28 on Windows 11.
 "Not observed" means nobody has looked yet, not that it fails.
 
-Three rounds, all on that day. The first used construkt 0.1.0 (Python, FastMCP
-4.2.6). The second re-ran Claude Code and OpenCode with 0.2.0 (TypeScript, the
-official MCP SDK 2.4.0, started with Bun 1.4.2) and gave the same results. The
-third, also 0.2.0, added Codex with a model, Cursor, Antigravity and Cline, the
-three desktop apps, and the first remote host that answered.
+Three rounds, all on that day, before the first release. The first used the
+Python prototype (FastMCP 4.2.6), which was never published. The second re-ran
+Claude Code and OpenCode with the TypeScript version (the official MCP SDK 2.4.0,
+started with Bun 1.4.2) and gave the same results. The third, also TypeScript,
+added Codex with a model, Cursor, Antigravity and Cline, the three desktop apps,
+and the first remote host that answered.
 
 Those rounds were run when the server had four tools. It now has five: `discover`
 was added afterwards, along with disk kinds and the storage section, and no
@@ -46,7 +47,7 @@ the real harness.
   cannot be checked in `claude -p`, which does not load MCP skills, so whether an
   interactive session lists the skill twice is not yet known.
 - **SessionStart hook:** plain stdout from `construkt orient` was in context before
-  the first turn (547 characters). With 0.2.0 the hook command was run through
+  the first turn (547 characters). With the TypeScript version the hook command was run through
   Git Bash by hand and printed the snapshot in 0.4 s; it was not installed again.
   - Claude Code runs hook commands through Git Bash on Windows. A backslash path
     in the command lost its separators and the hook failed with `os error 2`.
@@ -141,8 +142,8 @@ the real harness.
 - No model run: `cline` stopped with "cline-pass requires re-authentication".
 ## Protocol eras
 
-Checked with raw JSON-RPC over stdio against `construkt serve` (0.2.0, on Bun and
-on Node), and on every test run by the official client in both modes:
+Checked with raw JSON-RPC over stdio against `construkt serve` (the TypeScript
+version, on Bun and on Node), and on every test run by the official client in both modes:
 
 | | Handshake era | 2026-07-28 |
 |---|---|---|
@@ -183,7 +184,7 @@ How the server is launched adds to this:
 The `bunx` and `npx` figures were measured with a locally installed package,
 since construkt was not yet on npm when they were taken.
 
-For comparison, 0.1.0 on FastMCP took 2.3 to 3.1 s to its first response on the
+For comparison, the Python prototype on FastMCP took 2.3 to 3.1 s to its first response on the
 same machine, nearly all of it importing the framework: at Claude Code's 3-second
 "slow server" mark. Other shapes measured before choosing this one: a hand-written
 Python transport at 0.11 s (rejected, it would have to be maintained here) and a
@@ -271,7 +272,8 @@ Not observed yet:
 - `probe.sh` ran under real `sh` on Linux and macOS in CI, and under Git Bash here.
 - `probe.ps1` ran under Windows PowerShell here (about 2 s, mostly PowerShell and
   CIM startup).
-- Both scripts were unchanged, byte for byte, between 0.1.0 and 0.2.0. Each has
+- Both scripts were unchanged, byte for byte, between the Python prototype and
+  the TypeScript version. Each has
   since gained one command that reports the host's disks (`df -Pk` and
   `Win32_LogicalDisk`). The new `probe.sh` line has run against the CachyOS host
   below and under CI's `sh`; the new `probe.ps1` line has run locally but not yet

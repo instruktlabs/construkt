@@ -5,8 +5,3 @@ dist/
 *.bak
 # evidence from blind trials (docs/blind-trials.md)
 .trials/
-# left over from the Python implementation
-.venv/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
