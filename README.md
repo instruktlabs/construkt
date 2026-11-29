@@ -1,5 +1,9 @@
 # construkt
 
+[![CI](https://github.com/instruktlabs/construkt/actions/workflows/ci.yml/badge.svg)](https://github.com/instruktlabs/construkt/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@instruktlabs/construkt)](https://www.npmjs.com/package/@instruktlabs/construkt)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/instruktlabs/construkt/blob/main/LICENSE)
+
 An MCP server that tells an agent where it is running: which machine, how loaded
 it is, which other machines and storage it can reach, who it works for, and what
 time it is.
