@@ -45,6 +45,30 @@ that missing sense, as one tool call.
 People who have lost touch with reality are told to go touch grass. Agents need
 to touch metal.
 
+### What it aims to improve
+
+Among other things:
+
+- **Wall-time estimates.** Before a long build, test run or encode, an agent can
+  base its estimate on this machine's cores, its current load and the memory
+  free, and say whether a busy machine is worth waiting for.
+- **Benchmarking workflows.** A timing means little without the machine it ran
+  on and how busy that machine was. One `orient` call gives both, so a benchmark
+  can record them next to its numbers, or wait for a quiet moment to measure.
+- **Compute maxxing.** Using all the compute that is there, and no more: as many
+  parallel jobs as the machine or the container's limit allows (two inside a
+  2-CPU container, not the host's eight), the GPU with VRAM free right now, the
+  drive with room for the download, and the other machine that is idle while
+  this one is busy.
+- **Agent well-being.** Starting every session disoriented is no way to work. An
+  agent that knows where it is, what time it is and what it can reach has less
+  to guess, and less to be confidently wrong about.
+
+These are aims. The blind trials that would measure them
+([docs/blind-trials.md](docs/blind-trials.md)) have not been run live yet.
+
+## Quick start
+
 ```
 bunx @instruktlabs/construkt install claude-code
 ```
