@@ -2,16 +2,38 @@
   "name": "construkt",
   "version": "0.2.0",
   "description": "MCP server that tells an agent where it is running: machine, load, reachable hosts, user and local time.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "agent",
+    "claude-code",
+    "codex",
+    "cursor",
+    "system-info"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/instruktlabs/construkt#readme",
+  "bugs": {
+    "url": "https://github.com/instruktlabs/construkt/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/instruktlabs/construkt.git"
+  },
   "type": "module",
-  "private": true,
-  "repository": "github:instruktlabs/construkt",
   "bin": {
     "construkt": "dist/construkt.mjs"
   },
   "files": [
     "dist/construkt.mjs",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22.13"
   },
@@ -24,7 +46,8 @@
     "check": "bun run typecheck && bun run lint && bun run test",
     "prepublishOnly": "bun run check",
     "trial": "bun trials/driver.ts",
-    "report": "bun scripts/platform-report.ts"
+    "report": "bun scripts/platform-report.ts",
+    "notices": "bun run build && bun scripts/notices.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

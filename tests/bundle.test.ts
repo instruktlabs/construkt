@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { bundledPackages, notices } from "../scripts/notices.ts";
 import { which } from "../src/proc.ts";
 import { INSTRUCTIONS } from "../src/server.ts";
 import { VERSION } from "../src/version.ts";
@@ -383,4 +384,12 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
     expect(probe.code).toBe(1);
     expect(probe.out).toContain("cannot probe: host must be an ssh alias");
   }, 30_000);
+});
+
+test("THIRD_PARTY_NOTICES.md covers every package in the bundle and is current", () => {
+  const bundle = readFileSync(BUNDLE, "utf8");
+  expect(bundledPackages(bundle)).toContain("node_modules/@modelcontextprotocol/server");
+  const file = readFileSync(resolve(import.meta.dir, "..", "THIRD_PARTY_NOTICES.md"), "utf8");
+  // A stale file means a dependency changed: `bun run notices` writes it again.
+  expect(file.replace(/\r\n/g, "\n")).toBe(notices(bundle));
 });
