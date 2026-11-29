@@ -272,11 +272,12 @@ and a test fails until it has.
 
 ### Releasing
 
-Set the new version in `package.json` and `src/version.ts` (a test keeps them
-equal), merge, then push a tag `v<version>` on that commit. The release workflow
-checks that the tag matches, runs the full check and publishes to npm through
-trusted publishing, so no npm token is stored and the package carries a
-provenance statement.
+Releases are published by hand, and a maintainer approves each one. Nothing in
+CI can publish. Set the new version in `package.json` and `src/version.ts` (a
+test keeps them equal) and merge. Then, from a clean `main`, run `npm publish`:
+`prepublishOnly` runs the full check, and npm asks the maintainer to approve the
+upload with two-factor authentication in the browser. Tag the commit `v<version>`
+afterwards.
 
 ## License
 
