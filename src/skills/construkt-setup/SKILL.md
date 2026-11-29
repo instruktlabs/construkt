@@ -85,6 +85,17 @@ the current contents. Then send only the keys that change.
 - `probe_host` tests one machine the user names; `discover` with `storage` tests a
   storage target.
 
+## Clocking long work
+
+Nothing has to be set up for this. When a build, test run or other workflow
+starts, call `orient` with `task` (a short, general name such as "test suite")
+and `state: "start"`; when it ends, call it again with the same name and
+`state: "done"`. The `walltime` section then shows when your task started and
+what earlier runs in this project took, and the `walltime` tool lists every run
+of a task. Use the same name for the same kind of work, keep project and
+personal details out of names and notes, and use `state: "drop"` for a run that
+should not count. If the section names the wrong project, pass `project`.
+
 ## Rules
 
 - Nothing goes into the config that the user has not seen and agreed to.
@@ -128,5 +139,8 @@ the current contents. Then send only the keys that change.
   machine. Plan parallel work and memory against the limit.
 - `orient` prints a `note: config:` line: the file has a bad key or value. The
   line names it. The default applies until it is fixed.
+- `note: walltime: no open run of "..." to finish`: the task was started under
+  another name, by another session, or more than a week ago. Nothing was
+  recorded; start it again next time.
 - A field is missing from the output (for example GPU load): it could not be
   measured on that machine. construkt leaves it out instead of guessing.

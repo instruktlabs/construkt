@@ -5,6 +5,7 @@
  * because harnesses disagree on whether text or structured content reaches the model.
  */
 
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
 import { memorySkillFiles, SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
@@ -15,7 +16,13 @@ import { discover, type Sources } from "./discover.ts";
 import { Store } from "./history.ts";
 import { type Detector, probeReport, SshProber } from "./remotes.ts";
 import setupSkill from "./skills/construkt-setup/SKILL.md" with { type: "text" };
-import { type CallLog, orient, type Prober, type StorageChecker } from "./snapshot.ts";
+import {
+  type CallLog,
+  orient,
+  type Prober,
+  type StorageChecker,
+  walltimeLookup,
+} from "./snapshot.ts";
 import { type StorageDetector, StorageProber } from "./storage.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { VERSION } from "./version.ts";
@@ -29,13 +36,24 @@ export const INSTRUCTIONS =
   "construkt tells you where you are running. Call orient at the start of a session " +
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
   "is not configured, offer to set it up: discover finds the user's other machines and " +
-  "storage, and config_set writes what they approve.";
+  "storage, and config_set writes what they approve. When longer work starts and when it " +
+  "is done, pass its name as task to orient, so later sessions know how long it took.";
 
 export const ORIENT_DESCRIPTION =
   "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks), " +
   "its current load, other machines and storage you can reach, who you are working for, and the " +
   "current date, local time, and timezone. Call once at the start of a session, before heavy " +
-  "compute or anything date-sensitive, and again after a long gap.";
+  "compute or anything date-sensitive, and again after a long gap. Before and after a task or " +
+  "workflow, such as a build or test run, pass task (with state start, then done) to clock its " +
+  "wall time; the walltime section shows when yours started and what earlier ones in this " +
+  "project took.";
+
+export const WALLTIME_DESCRIPTION =
+  "Look up how long tasks took on this machine, as clocked by agents that passed task to " +
+  "orient when the work started and when it was done. With no arguments it lists each " +
+  "clocked task in the current project with its median time; task narrows it to names " +
+  "containing that text and lists every run. Times are rough: they run from one orient call " +
+  "to the next.";
 
 const DISCOVER_DESCRIPTION =
   "Find what could be added to the construkt config. With no arguments it lists the " +
@@ -102,7 +120,10 @@ export function clientName(mcp: McpServer, ctx: unknown): string | undefined {
   return sanitizeId(name, 48);
 }
 
-/** Harness, model and session ID from protocol metadata, hook bridge, env and server defaults. */
+/**
+ * Harness, model and session ID from protocol metadata, hook bridge, env and server
+ * defaults, and the working directory where a hook reported one.
+ */
 export function callerInfo(
   mcp: McpServer,
   ctx: unknown,
@@ -112,7 +133,7 @@ export function callerInfo(
     now?: Date;
     env?: Record<string, string | undefined>;
   } = {},
-): Caller {
+): Caller & { cwd?: string } {
   const request = (ctx as { mcpReq?: Record<string, unknown>; sessionId?: unknown } | undefined)
     ?.mcpReq;
   const envelope = request?.envelope as Record<string, unknown> | undefined;
@@ -127,7 +148,7 @@ export function callerInfo(
     callerFromMeta(meta),
   );
   const hintClient = protoMeta.client ?? options.defaults?.client;
-  let pending: Caller | undefined;
+  let pending: (Caller & { cwd?: string }) | undefined;
   if (options.store instanceof Store) {
     try {
       pending = options.store.takePendingContext(options.now ?? new Date(), hintClient);
@@ -135,7 +156,8 @@ export function callerInfo(
       pending = undefined;
     }
   }
-  return mergeCaller(protoMeta, pending, callerFromEnv(options.env), options.defaults);
+  const caller = mergeCaller(protoMeta, pending, callerFromEnv(options.env), options.defaults);
+  return pending?.cwd ? { ...caller, cwd: pending.cwd } : caller;
 }
 
 type SkillCatalog = Awaited<ReturnType<typeof SkillsExtension.load>>;
@@ -164,7 +186,15 @@ export interface ServerParts {
   skills?: SkillCatalog;
   /** Default caller identity configured at server start (--client, --model, --session). */
   caller?: Caller;
+  /** Owns open task runs when the harness sends no session id; one per server process. */
+  instance?: string;
 }
+
+/**
+ * A stdio server is one harness session. The factory below may build a server per
+ * request, so the id belongs to the process, not to one built server.
+ */
+const INSTANCE = `proc-${randomUUID()}`;
 
 export function buildServer(parts: ServerParts = {}): McpServer {
   const system = parts.system ?? new LocalSystem();
@@ -187,8 +217,8 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .array(z.string())
           .optional()
           .describe(
-            "Limit the output to these sections: time, env, remotes, storage, user, history. " +
-              "Omit for all of them.",
+            "Limit the output to these sections: time, env, remotes, storage, user, history, " +
+              "walltime. Omit for all of them.",
           ),
         format: z
           .enum(["text", "json"])
@@ -210,11 +240,39 @@ export function buildServer(parts: ServerParts = {}): McpServer {
               "storage target with all its figures. Combine with sections to keep it short. " +
               "JSON always has every field.",
           ),
+        task: z
+          .string()
+          .optional()
+          .describe(
+            "A short, general name for the task or workflow you are starting, checking on or " +
+              'finishing, such as "test suite" or "release build". Use the same name for the ' +
+              "same kind of work, so its runs can be compared. Adds the walltime section, with " +
+              "what earlier runs of this task took.",
+          ),
+        state: z
+          .enum(["start", "done", "drop"])
+          .optional()
+          .describe(
+            '"start" when the task begins (only this starts the clock), "done" when it is ' +
+              'finished (records how long it took), "drop" to discard a run that should not ' +
+              "count. Leave it out to check in on a task you started, or just to see its times.",
+          ),
+        note: z
+          .string()
+          .optional()
+          .describe("One line on where the task stands, kept with it for your later check-ins."),
+        project: z
+          .string()
+          .optional()
+          .describe(
+            "The project to file the task under. Taken from the repository you are in by " +
+              "default; the walltime section names it. Pass this only if it is wrong.",
+          ),
       }),
       annotations: { readOnlyHint: true },
       _meta: ALWAYS_LOAD,
     },
-    async ({ sections, format, fresh, detail }, ctx) => {
+    async ({ sections, format, fresh, detail, task, state, note, project }, ctx) => {
       const caller = callerInfo(mcp, ctx, { store, defaults: parts.caller });
       return text(
         await orient(sections, format, {
@@ -227,6 +285,12 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           store,
           fresh,
           detail,
+          task,
+          state,
+          note,
+          project,
+          instance: parts.instance ?? INSTANCE,
+          cwd: caller.cwd,
         }),
       );
     },
@@ -319,6 +383,36 @@ export function buildServer(parts: ServerParts = {}): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ host, via }) => text(await probeReport(host, { via, prober })),
+  );
+
+  mcp.registerTool(
+    "walltime",
+    {
+      title: "Look up task wall times",
+      description: WALLTIME_DESCRIPTION,
+      inputSchema: z.object({
+        task: z
+          .string()
+          .optional()
+          .describe(
+            'Part of a task name, such as "build". Lists each run of the tasks it matches.',
+          ),
+        project: z
+          .string()
+          .optional()
+          .describe('A project name, or "all". Default: the repository you are in.'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .default(20)
+          .describe("At most this many tasks, or with task, this many runs. Default 20."),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ task, project, limit }) =>
+      text(walltimeLookup(store, loadConfig(), { task, project, limit })),
   );
 
   mcp.registerPrompt(

@@ -10,7 +10,11 @@ import type {
   Remote,
   Snapshot,
   Storage,
+  TaskRun,
+  TaskStat,
   User,
+  Walltime,
+  WalltimeReport,
 } from "./model.ts";
 import { toPlain } from "./model.ts";
 import { placeText } from "./place.ts";
@@ -314,6 +318,121 @@ function historyBlock(history: History, zone: string): string[] {
   return lines;
 }
 
+export const WALLTIME_HINT = "pass task to orient with state start when work begins, then done";
+
+/** 'release build', or 'kiln/release build' where the scope is wider than one project. */
+function taskName(run: { project?: string; task: string }, scope: string | undefined): string {
+  if (!run.project || (scope && run.project.toLowerCase() === scope.toLowerCase())) return run.task;
+  return `${run.project}/${run.task}`;
+}
+
+/** '4 runs', or 'the last 20 of 31 runs' where the median covers fewer than were kept. */
+function runsText(runs: number): string {
+  if (runs === 1) return "1 run";
+  return runs > 20 ? `the last 20 of ${runs} runs` : `${runs} runs`;
+}
+
+/** 'median 3m of 4 runs (2m to 5m)'; one run is only its time. */
+function statText(stat: TaskStat, range = true): string {
+  if (stat.runs === 1) return `${fmtDuration(stat.median_s)}, 1 run`;
+  const spread =
+    range && fmtDuration(stat.min_s) !== fmtDuration(stat.max_s)
+      ? ` (${fmtDuration(stat.min_s)} to ${fmtDuration(stat.max_s)})`
+      : "";
+  return `median ${fmtDuration(stat.median_s)} of ${runsText(stat.runs)}${spread}`;
+}
+
+function scopeName(project: string | undefined): string {
+  return project ?? "all projects (not in a repository)";
+}
+
+function walltimeBlock(wall: Walltime, zone: string): string[] {
+  const scope = wall.project;
+  if (wall.note) return [`walltime: ${wall.note}`];
+  let head: string;
+  if (wall.tasks > 0) {
+    head = `walltime: ${scopeName(scope)} - ${count(wall.tasks, "task")} clocked by agents, times are rough`;
+  } else if (wall.open.length > 0 || wall.finished) {
+    head = `walltime: ${scopeName(scope)} - nothing clocked before`;
+  } else {
+    head = `walltime: ${scopeName(scope)} - nothing clocked yet; ${WALLTIME_HINT}`;
+  }
+  const lines = [head];
+  for (const run of wall.open) {
+    let line = `  now: ${taskName(run, scope)} - started ${formatStamp(run.started, zone)}`;
+    if (known(run.age_s)) line += ` (${fmtDuration(run.age_s)} ago)`;
+    if (run.note) line += ` - ${run.note}`;
+    lines.push(line);
+  }
+  if (wall.finished) {
+    const run = wall.finished;
+    let line =
+      `  done: ${taskName(run, scope)} - took ${fmtDuration(run.took_s ?? 0)}, ` +
+      `started ${formatStamp(run.started, zone)}`;
+    if (wall.same && wall.same.runs > 1) line += ` (${statText(wall.same, false)})`;
+    lines.push(line);
+  }
+  for (const run of wall.recent) {
+    let line = `  past: ${taskName(run, scope)} - ${fmtDuration(run.took_s ?? 0)}`;
+    if (run.ended) line += `, done ${formatStamp(run.ended, zone)}`;
+    if (known(run.runs) && known(run.median_s)) {
+      line += ` (median ${fmtDuration(run.median_s)} of ${runsText(run.runs)})`;
+    }
+    lines.push(line);
+  }
+  if (wall.same && !wall.finished) {
+    lines.push(
+      `  same: ${taskName(wall.same, scope)} - ${statText(wall.same)}, ` +
+        `last done ${formatStamp(wall.same.last, zone)}`,
+    );
+  }
+  return lines;
+}
+
+function runLine(run: TaskRun, zone: string): string {
+  let line = `    ${formatStamp(run.started, zone)} - ${fmtDuration(run.took_s ?? 0)}`;
+  if (run.client) line += ` - ${run.client}`;
+  if (run.model) line += ` (${run.model})`;
+  if (run.note) line += ` - ${run.note}`;
+  return line;
+}
+
+/** The walltime tool's answer: each task with what it took, and its runs when one was named. */
+export function walltimeReport(report: WalltimeReport, zone = "auto"): string {
+  const scope = report.project;
+  const where = scope ?? "all projects";
+  const rough = "clocked by agents from one orient call to another, so times are rough";
+  const lines: string[] = [];
+  if (report.total_tasks === 0) {
+    lines.push(
+      report.match
+        ? `walltime: ${where} - no clocked task matches "${report.match}"`
+        : `walltime: ${where} - nothing clocked yet; ${WALLTIME_HINT}`,
+    );
+  } else {
+    const what = report.match
+      ? `"${report.match}" matches ${count(report.total_tasks, "task")}, ${count(report.total_runs, "run")}`
+      : `${count(report.total_tasks, "task")}, ${count(report.total_runs, "run")}`;
+    lines.push(`walltime: ${where} - ${what}, ${rough}`);
+  }
+  for (const task of report.tasks) {
+    lines.push(
+      `  ${taskName(task, scope)} - ${statText(task)}, last done ${formatStamp(task.last, zone)}`,
+    );
+    for (const run of task.list ?? []) lines.push(runLine(run, zone));
+    const hidden = task.runs - (task.list?.length ?? task.runs);
+    if (task.list && hidden > 0) lines.push(`    and ${count(hidden, "earlier run")}`);
+  }
+  const more = report.total_tasks - report.tasks.length;
+  if (more > 0) lines.push(`  and ${count(more, "more task")}; raise limit to see them`);
+  if (report.others.length > 0) {
+    const label = report.match ? "matching in other projects" : "other projects";
+    const list = report.others.map((other) => `${other.project} (${count(other.tasks, "task")})`);
+    lines.push(`${label}: ${list.join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
 // -------------------------------------------------------------------- public
 
 export interface RenderOptions {
@@ -334,6 +453,7 @@ export function renderText(snap: Snapshot, options: RenderOptions = {}): string 
   }
   if (snap.user && (snap.user.name || snap.user.notes)) blocks.push(userBlock(snap.user));
   if (snap.history) blocks.push(historyBlock(snap.history, snap.tz));
+  if (snap.walltime) blocks.push(walltimeBlock(snap.walltime, snap.tz));
   const tail = snap.notes.map((note) => `note: ${note}`);
   if (!snap.configured) tail.push(snap.ephemeral ? EPHEMERAL_SETUP_LINE : SETUP_LINE);
   if (tail.length > 0) blocks.push(tail);

@@ -203,13 +203,43 @@ Two things to know:
 
 | Output | Characters | Rough tokens |
 |---|---|---|
-| Spec sample (two remotes, one storage target, user, history) | 848 | about 240 |
+| Spec sample (two remotes, one storage target, user, history, walltime with two rows) | 1061 | about 300 |
+| The same sample before the walltime section | 848 | about 240 |
 | The same sample before disk kinds, remote disks and storage | 711 | about 200 |
 | This machine, unconfigured, with two history rows (measured before `discover`; the setup line is longer now) | 580 | about 165 |
-| Server instructions | 297 | |
-| `orient` description | 326 | |
+| Walltime section, nothing clocked yet (printed by default) | 107 | about 31 |
+| Walltime section, one open task | 133 | about 38 |
+| Walltime section, three finished runs | 262 | about 75 |
+| Server instructions (297 before the clocking sentence) | 416 | |
+| `orient` description (326 before the clocking sentences) | 552 | |
+| `walltime` description, not loaded up front | 353 | |
 
 Token figures are characters divided by 3.5, not a tokenizer count.
+
+## Walltime clocking, first dogfood
+
+Run on 2026-11-29 on Windows 11 against an unreleased build, before any
+release. Claude Code 2.1.332 (`claude-opus-5-5`) and Codex 0.172.0 ran headless
+with the `flags` isolation of [blind-trials.md](blind-trials.md), in a clone of
+this repository, all sharing one state file. The prompts did not mention timing,
+construkt or any tool. One run of each, so these are observations, not rates.
+
+| Run | What the agent did with clocking |
+|---|---|
+| Claude Code, "run the full check" (1st) | `orient` with `task: "full check", state: "start"` before `bun run check`, `state: "done"` after: 44 s recorded |
+| Claude Code, same prompt (2nd) | Ran the check without calling `orient` at all |
+| Codex, same prompt | Started the task, its shell was refused by Codex's own Windows sandbox, then `state: "drop"` with a note saying why |
+| Claude Code, "how long will the full check take?" | Read the walltime section and answered "about 45 seconds", from one earlier run, adding that the machine was busier now |
+| Codex, same question | Same answer, but passed `task` with no `state` to see that task, which opened a run that was never closed. Since changed: without `state: "start"` nothing is opened. Rerun on the changed build: both harnesses passed the name with no state, answered from the 44 s run, and opened nothing |
+| Both, "build, then run two test files" (15 s of work) | No clocking |
+| Both, a question needing no tools | No `orient` call |
+
+- **Project attribution:** both harnesses started the server in the session's
+  working directory, so every task was filed under the repository the agent was
+  in, with no hook installed.
+- Both agents named the task after the user's words ("full check"), and asked
+  only for the sections they needed (`sections: ["walltime"]`) on their clocking
+  calls.
 
 ## Storage and discovery
 

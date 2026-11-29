@@ -119,7 +119,7 @@ off.
 |---|---|---|
 | Flags | `--setting-sources project --disable-slash-commands --strict-mcp-config --mcp-config <file>` | `--ignore-user-config --ignore-rules --ephemeral`, server defined with `-c mcp_servers.construkt.*` |
 | Servers loaded | Measured: only `construkt` in the "with" arm, none in the control | Measured that the `-c` arguments define the server; not observed in a session |
-| Your skills | Measured: none loaded | Not observed: `~/.agents/skills` may still be listed |
+| Your skills | Measured: none loaded | Still listed: on 2026-11-29 a `codex exec --ignore-user-config --ignore-rules` session tried to open `~/.agents/skills/construkt-setup/SKILL.md` |
 | Your settings, hooks, custom agents | Measured: not loaded | Ignored, by its documentation |
 | Your user-level instructions file | Not observed | Not observed |
 | Shell | May run commands and read files | Read-only sandbox |

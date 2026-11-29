@@ -204,6 +204,9 @@ describe("plans", () => {
     });
     expect(made.trial.state.startsWith(made.workspace)).toBe(true);
     expect(made.args[made.args.indexOf("--allowedTools") + 1]).toContain("mcp__construkt__orient");
+    expect(made.args[made.args.indexOf("--allowedTools") + 1]).toContain(
+      "mcp__construkt__walltime",
+    );
     expect(made.args[made.args.indexOf("--allowedTools") + 1]).not.toContain("config_set");
     expect(made.env).toEqual({});
   });

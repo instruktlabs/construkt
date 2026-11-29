@@ -95,6 +95,18 @@ function refusal(act: () => unknown): string {
 
 // ---------------------------------------------------------------------- load
 
+test("walltime keep and show load, validate and can be set", () => {
+  expect([load(path).walltime_keep, load(path).walltime_show]).toEqual([500, 3]);
+  write(path, "[walltime]\nkeep = 0\nshow = 99\n");
+  const cfg = load(path);
+  expect(cfg.walltime_keep).toBe(0);
+  expect(cfg.problems).toEqual(["walltime.show: must be a whole number from 0 to 20"]);
+  expect(applyChanges({ "walltime.show": 5 }, path)).toEqual(["walltime.show: 99 -> 5"]);
+  expect(refusal(() => applyChanges({ "walltime.keep": -1 }, path))).toContain(
+    "walltime.keep: must be a whole number from 0 to 10000",
+  );
+});
+
 test("missing file gives defaults", () => {
   const cfg = load(path);
   expect([cfg.exists, cfg.problems, cfg.hosts]).toEqual([false, [], []]);

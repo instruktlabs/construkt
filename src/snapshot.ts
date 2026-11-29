@@ -8,11 +8,25 @@ import {
   type Section,
   type Snapshot,
   type Storage,
+  type Walltime,
+  type WalltimeReport,
 } from "./model.ts";
 import { hostOf } from "./place.ts";
-import { renderJson, renderText } from "./render.ts";
+import { resolveProject } from "./project.ts";
+import { renderJson, renderText, walltimeReport } from "./render.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { nowInfo } from "./timeinfo.ts";
+import {
+  NOTE_MAX,
+  oneLine,
+  TASK_MAX,
+  TASK_STATES,
+  type TaskEvent,
+  type TaskOutcome,
+  type TaskOwner,
+  type TaskState,
+  taskKey,
+} from "./walltime.ts";
 
 /** `fresh` means: ask now, do not answer from what was measured earlier. */
 export interface Freshness {
@@ -38,6 +52,29 @@ export interface CallLog {
     keep: number,
     meta?: { model?: string; session?: string },
   ): void;
+  /** The task log; a store without it has no walltime section. */
+  logTask?(now: Date, who: TaskOwner, event: TaskEvent, keep: number): TaskOutcome;
+  walltime?(
+    now: Date,
+    who: TaskOwner,
+    project: string | undefined,
+    show: number,
+    focus?: { key: string; skip?: number },
+  ): Walltime;
+  taskReport?(
+    project: string | undefined,
+    match: string | undefined,
+    limit: number,
+  ): WalltimeReport;
+}
+
+/** What the walltime section is read for: whose open runs, which project, which task. */
+export interface WalltimeQuery {
+  who: TaskOwner;
+  project?: string;
+  focus?: { key: string; skip?: number };
+  /** Include the section even when `sections` leaves it out: the call named a task. */
+  force?: boolean;
 }
 
 export interface SnapshotOptions {
@@ -50,6 +87,7 @@ export interface SnapshotOptions {
   fresh?: boolean;
   /** The environment variables that say who runs this machine; process.env by default. */
   environ?: Record<string, string | undefined>;
+  walltime?: WalltimeQuery;
 }
 
 export interface OrientOptions extends SnapshotOptions {
@@ -61,6 +99,18 @@ export interface OrientOptions extends SnapshotOptions {
   detail?: boolean;
   /** Set false to leave this call out of the invocation log. */
   record?: boolean;
+  /** The task or workflow this call starts, checks in on or finishes. */
+  task?: string;
+  /** One line on where the task stands. */
+  note?: string;
+  /** start, done or drop; a check-in when left out. */
+  state?: string;
+  /** The project to file the task under, in place of the detected one. */
+  project?: string;
+  /** Owner of open runs when there is no session id: one per server process. */
+  instance?: string;
+  /** The caller's working directory, where a hook reported it. */
+  cwd?: string;
 }
 
 const isSection = (name: string): name is Section => (SECTIONS as readonly string[]).includes(name);
@@ -99,6 +149,7 @@ export async function snapshot(
     storage: undefined,
     user: undefined,
     history: undefined,
+    walltime: undefined,
     configured: cfg.exists,
     ephemeral: undefined,
     notes: cfg.problems.map((problem) => `config: ${problem}`),
@@ -152,6 +203,26 @@ export async function snapshot(
       snap.history = { count_24h: 0, rows: [], note: `unavailable (${reason(error)})` };
     }
   }
+  const wall = options.walltime;
+  if (wall && (chosen.includes("walltime") || wall.force) && options.store?.walltime) {
+    try {
+      snap.walltime = options.store.walltime(
+        now,
+        wall.who,
+        wall.project,
+        cfg.walltime_show,
+        wall.focus,
+      );
+    } catch (error) {
+      snap.walltime = {
+        project: wall.project,
+        tasks: 0,
+        open: [],
+        recent: [],
+        note: `unavailable (${reason(error)})`,
+      };
+    }
+  }
 
   if (pending) {
     const result = await pending;
@@ -166,6 +237,93 @@ export async function snapshot(
   return snap;
 }
 
+const isState = (value: string): value is TaskState =>
+  (TASK_STATES as readonly string[]).includes(value);
+
+/**
+ * Apply the task this call names, if any, and say what the walltime section
+ * should show. Like the call log, it never fails the call: problems become notes.
+ */
+function logTask(
+  cfg: Config,
+  wanted: unknown[] | null | undefined,
+  now: Date,
+  options: OrientOptions,
+): { walltime?: WalltimeQuery & { outcome?: TaskOutcome }; notes: string[] } {
+  const notes: string[] = [];
+  const title = oneLine(options.task, TASK_MAX);
+  const state = options.state?.trim().toLowerCase() || undefined;
+  if (options.task !== undefined && !title) {
+    notes.push("walltime: task must be a short line of text; nothing was logged");
+  }
+  if (!title && (state || options.note)) {
+    notes.push("walltime: state and note only apply with task; ignored");
+  }
+  if (state && !isState(state)) {
+    notes.push(`walltime: unknown state "${state}"; valid: ${TASK_STATES.join(", ")}`);
+  }
+  const store = options.store;
+  const shown = pickSections(wanted, cfg).chosen.includes("walltime");
+  if (!store?.walltime || (!shown && !title)) return { notes };
+
+  const who: TaskOwner = {
+    owner: options.session ?? options.instance ?? options.client ?? "unknown",
+    client: options.client,
+    model: options.model,
+  };
+  const project = resolveProject(options.project, options.cwd);
+  const query: WalltimeQuery & { outcome?: TaskOutcome } = { who, project, force: Boolean(title) };
+  if (!title || (state && !isState(state))) return { walltime: query, notes };
+
+  if (store.logTask) {
+    try {
+      const event: TaskEvent = {
+        task: title,
+        note: oneLine(options.note, NOTE_MAX),
+        state: state as TaskState | undefined,
+        project,
+      };
+      query.outcome = store.logTask(now, who, event, cfg.walltime_keep);
+    } catch (error) {
+      notes.push(`walltime: task not logged (${reason(error)})`);
+    }
+  }
+  const action = query.outcome?.action;
+  if (action === "none" && (state === "done" || state === "drop")) {
+    notes.push(
+      `walltime: no open run of "${title}" to ${state === "drop" ? "drop" : "finish"}; ` +
+        "nothing was recorded",
+    );
+  } else if (action === "none" && options.note) {
+    // A progress note on a run that was never started; a bare name is only a look at its times.
+    notes.push(`walltime: no open run of "${title}"; pass state start to begin timing it`);
+  } else if (action === "off") {
+    notes.push("walltime: not logged, because walltime.keep is 0");
+  }
+  query.focus = {
+    key: taskKey(title),
+    skip: action === "finished" ? query.outcome?.id : undefined,
+  };
+  return { walltime: query, notes };
+}
+
+/** The walltime tool and `construkt walltime`: what clocked tasks took, as text. */
+export function walltimeLookup(
+  store: CallLog | undefined,
+  cfg: Config,
+  args: { task?: string; project?: string; limit?: number; cwd?: string } = {},
+): string {
+  if (!store?.taskReport) return "walltime: unavailable (no task log here)";
+  const every = args.project?.trim().toLowerCase() === "all";
+  const project = every ? undefined : resolveProject(args.project, args.cwd);
+  try {
+    const report = store.taskReport(project, oneLine(args.task, TASK_MAX), args.limit ?? 20);
+    return walltimeReport(report, cfg.timezone);
+  } catch (error) {
+    return `walltime: unavailable (${reason(error)})`;
+  }
+}
+
 /** Measure, log the call, and return the snapshot as text or JSON text. */
 export async function orient(
   sections?: Iterable<unknown> | null,
@@ -175,7 +333,12 @@ export async function orient(
   const cfg = options.cfg ?? loadConfig();
   const now = options.now ?? new Date();
   const wanted = sections === undefined || sections === null ? sections : [...sections];
-  const snap = await snapshot(cfg, wanted, { ...options, now });
+  const { walltime, notes } = logTask(cfg, wanted, now, options);
+  const snap = await snapshot(cfg, wanted, { ...options, now, walltime });
+  if (walltime?.outcome?.action === "finished" && snap.walltime && !snap.walltime.note) {
+    snap.walltime.finished = walltime.outcome.run;
+  }
+  snap.notes.push(...notes);
   if (options.record !== false && options.store) {
     try {
       const { chosen } = pickSections(wanted, cfg);

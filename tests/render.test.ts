@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { newRemote, type Snapshot } from "../src/model.ts";
-import { fmtDuration, fmtSize, renderJson, renderText } from "../src/render.ts";
+import { newRemote, type Snapshot, type Walltime, type WalltimeReport } from "../src/model.ts";
+import { fmtDuration, fmtSize, renderJson, renderText, walltimeReport } from "../src/render.ts";
 import { nowInfo } from "../src/timeinfo.ts";
 import { env, NOW, snap } from "./helpers.ts";
 
@@ -29,7 +29,11 @@ user: Matthew
 
 history: 3 calls in the last 24h
   last: 2026-11-28 09:15 EST (2h 27m ago) from claude-code
-  prev: 2026-11-27 23:40 EST from codex`;
+  prev: 2026-11-27 23:40 EST from codex
+
+walltime: construkt - 9 tasks clocked by agents, times are rough
+  now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
+  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)`;
 
 const ZONE = "America/New_York";
 
@@ -91,6 +95,30 @@ function specSnapshot(): Snapshot {
         { ts: "2026-11-28T04:40:00+00:00", client: "codex", age_s: 43327 },
       ],
     },
+    walltime: {
+      project: "construkt",
+      tasks: 9,
+      open: [
+        {
+          project: "construkt",
+          task: "check",
+          started: "2026-11-28T16:38:00+00:00",
+          age_s: 247,
+          note: "tests running",
+        },
+      ],
+      recent: [
+        {
+          project: "construkt",
+          task: "release build",
+          started: "2026-11-28T14:02:00+00:00",
+          ended: "2026-11-28T14:14:00+00:00",
+          took_s: 720,
+          runs: 2,
+          median_s: 660,
+        },
+      ],
+    },
     tz: ZONE,
   });
 }
@@ -103,6 +131,107 @@ test("spec sample stays near the token budget", () => {
   // The spec targets about 300 tokens; at roughly 3.5 characters per token
   // for this kind of text that is about 1,050 characters.
   expect(SPEC_SAMPLE.length).toBeLessThan(1200);
+});
+
+const DEMO_RUN = {
+  project: "demo",
+  task: "deploy",
+  started: "2026-11-28T14:00:00+00:00",
+  ended: "2026-11-28T14:10:00+00:00",
+  took_s: 600,
+};
+
+test("walltime states", () => {
+  const wall = (fields: Partial<Walltime>) =>
+    renderText(
+      snap({ walltime: { project: "demo", tasks: 0, open: [], recent: [], ...fields }, tz: ZONE }),
+    );
+  expect(wall({})).toBe(
+    "walltime: demo - nothing clocked yet; pass task to orient with state start when work begins, then done",
+  );
+  expect(wall({ note: "unavailable (database is locked)" })).toBe(
+    "walltime: unavailable (database is locked)",
+  );
+  expect(wall({ project: undefined })).toStartWith(
+    "walltime: all projects (not in a repository) - nothing clocked yet",
+  );
+
+  // The run this call closed, with what the same task took before.
+  const stat = { project: "demo", task: "deploy", runs: 4, median_s: 540, min_s: 300, max_s: 900 };
+  expect(wall({ tasks: 3, finished: DEMO_RUN, same: { ...stat, last: DEMO_RUN.ended } })).toBe(
+    "walltime: demo - 3 tasks clocked by agents, times are rough\n" +
+      "  done: deploy - took 10m, started 2026-11-28 09:00 EST (median 9m of 4 runs)",
+  );
+  // The first run of a task has nothing to compare with.
+  expect(
+    wall({ tasks: 1, finished: DEMO_RUN, same: { ...stat, runs: 1, median_s: 600, last: "x" } }),
+  ).toBe(
+    "walltime: demo - 1 task clocked by agents, times are rough\n" +
+      "  done: deploy - took 10m, started 2026-11-28 09:00 EST",
+  );
+  // Named at its start: what it took before, from beyond the rows shown.
+  expect(wall({ tasks: 5, same: { ...stat, runs: 31, last: DEMO_RUN.ended } })).toBe(
+    "walltime: demo - 5 tasks clocked by agents, times are rough\n" +
+      "  same: deploy - median 9m of the last 20 of 31 runs (5m to 15m), last done 2026-11-28 09:10 EST",
+  );
+  // Rows from other projects say which.
+  expect(wall({ tasks: 2, recent: [{ ...DEMO_RUN, project: "kiln" }] })).toContain(
+    "\n  past: kiln/deploy - 10m, done 2026-11-28 09:10 EST",
+  );
+});
+
+test("walltime is in the json with no nulls, and the tool report reads like the section", () => {
+  const data = JSON.parse(renderJson(specSnapshot()));
+  expect(data.walltime.open[0]).toEqual({
+    project: "construkt",
+    task: "check",
+    started: "2026-11-28T16:38:00+00:00",
+    age_s: 247,
+    note: "tests running",
+  });
+
+  const deploy = { project: "demo", task: "deploy", runs: 3, median_s: 600, min_s: 300 };
+  const report: WalltimeReport = {
+    project: "demo",
+    tasks: [
+      { ...deploy, max_s: 900, last: DEMO_RUN.ended },
+      { project: "demo", task: "lint", runs: 1, median_s: 40, min_s: 40, max_s: 40, last: "z" },
+    ],
+    total_tasks: 4,
+    total_runs: 9,
+    others: [{ project: "kiln", tasks: 2 }],
+  };
+  expect(walltimeReport(report, ZONE).split("\n")).toEqual([
+    "walltime: demo - 4 tasks, 9 runs, clocked by agents from one orient call to another, so times are rough",
+    "  deploy - median 10m of 3 runs (5m to 15m), last done 2026-11-28 09:10 EST",
+    "  lint - 40s, 1 run, last done z",
+    "  and 2 more tasks; raise limit to see them",
+    "other projects: kiln (2 tasks)",
+  ]);
+
+  const matched: WalltimeReport = {
+    project: "demo",
+    match: "dep",
+    tasks: [
+      {
+        ...deploy,
+        max_s: 900,
+        last: DEMO_RUN.ended,
+        list: [{ ...DEMO_RUN, client: "codex", model: "gpt-6.2-sol", note: "blue-green" }],
+      },
+    ],
+    total_tasks: 1,
+    total_runs: 3,
+    others: [],
+  };
+  expect(walltimeReport(matched, ZONE).split("\n").slice(1)).toEqual([
+    "  deploy - median 10m of 3 runs (5m to 15m), last done 2026-11-28 09:10 EST",
+    "    2026-11-28 09:00 EST - 10m - codex (gpt-6.2-sol) - blue-green",
+    "    and 2 earlier runs",
+  ]);
+  expect(walltimeReport({ ...matched, tasks: [], total_tasks: 0, total_runs: 0 }, ZONE)).toBe(
+    'walltime: demo - no clocked task matches "dep"',
+  );
 });
 
 test("json carries the same fields and no nulls", () => {

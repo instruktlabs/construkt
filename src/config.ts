@@ -74,6 +74,8 @@ export interface Config {
   stores: StorageRemote[];
   history_keep: number;
   history_show: number;
+  walltime_keep: number;
+  walltime_show: number;
   lock: boolean;
   problems: string[];
 }
@@ -97,6 +99,8 @@ export function defaults(path: string, overrides: Partial<Config> = {}): Config 
     stores: [],
     history_keep: 200,
     history_show: 2,
+    walltime_keep: 500,
+    walltime_show: 3,
     lock: false,
     problems: [],
     ...overrides,
@@ -232,6 +236,8 @@ const SCALARS: Record<string, [keyof Config, Check]> = {
   "storage.cache_s": ["storage_cache_s", numberRange(0, 86400)],
   "history.keep": ["history_keep", intRange(0, 10000)],
   "history.show": ["history_show", intRange(0, 20)],
+  "walltime.keep": ["walltime_keep", intRange(0, 10000)],
+  "walltime.show": ["walltime_show", intRange(0, 20)],
   "server.lock": ["lock", bool],
 };
 const TABLES = [...new Set(Object.keys(SCALARS).map((key) => key.split(".")[0]!))];
