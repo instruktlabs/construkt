@@ -181,7 +181,7 @@ How the server is launched adds to this:
 | `npx -y construkt` | about 1.1 s |
 
 The `bunx` and `npx` figures were measured with a locally installed package,
-since construkt is not published yet.
+since construkt was not yet on npm when they were taken.
 
 For comparison, 0.1.0 on FastMCP took 2.3 to 3.1 s to its first response on the
 same machine, nearly all of it importing the framework: at Claude Code's 3-second

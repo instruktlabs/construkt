@@ -45,9 +45,14 @@ that missing sense, as one tool call.
 People who have lost touch with reality are told to go touch grass. Agents need
 to touch metal.
 
-Status: in development and not yet on npm. Until it is, install from a checkout
-with `--from` (below). [docs/harness-matrix.md](docs/harness-matrix.md) records
-what has been verified in each harness,
+```
+bunx construkt install claude-code      # or: npx -y construkt install claude-code
+```
+
+That registers the server with the harness (other harnesses below), and the
+harness then starts it from the npm package by itself.
+[docs/harness-matrix.md](docs/harness-matrix.md) records what has been verified
+in each harness,
 [docs/platforms.md](docs/platforms.md) what it does on Windows, Linux, macOS,
 in containers and in cloud agents' sandboxes, and
 [docs/blind-trials.md](docs/blind-trials.md) describes how it is tested with
@@ -118,17 +123,21 @@ registered. Each provider's details are in [docs/platforms.md](docs/platforms.md
 ## Install into a harness
 
 ```
-construkt install claude-code
-construkt install codex
-construkt install opencode
-construkt install cursor
+bunx construkt install claude-code
+bunx construkt install codex
+bunx construkt install opencode
+bunx construkt install cursor
 ```
 
-Also `antigravity`, `cline`, `gemini` and `vscode`. Options:
+Also `antigravity`, `cline`, `gemini` and `vscode`. With Node, use
+`npx -y construkt` in place of `bunx construkt`. The harness is set to start
+`bunx construkt serve` (or `npx -y construkt serve`), so nothing is installed
+globally. Options:
 
 - `--from <dir | file | package spec>` launches from somewhere other than the
   published package: a checkout (its `dist/construkt.mjs` is run directly), a
-  built bundle, or a spec that `bunx` and `npx` accept.
+  built bundle, or a spec that `bunx` and `npx` accept, such as `construkt@0.2.0`
+  to pin a version.
   From a checkout: `bun run build`, then
   `bun dist/construkt.mjs install claude-code --from .`
 - `--runtime bun|node` picks what runs it. The default is Bun when it is on
@@ -252,3 +261,19 @@ bun run report       # what construkt says here, next to the platform's own tool
 The sources use only `node:` APIs, so the same file runs on Node and on Bun. The
 tests run under `bun test`; `tests/bundle.test.ts` then starts the built file on
 both runtimes and talks to it with the official MCP client in both protocol eras.
+After a dependency changes, `bun run notices` rewrites `THIRD_PARTY_NOTICES.md`,
+and a test fails until it has.
+
+### Releasing
+
+Set the new version in `package.json` and `src/version.ts` (a test keeps them
+equal), merge, then push a tag `v<version>` on that commit. The release workflow
+checks that the tag matches, runs the full check and publishes to npm through
+trusted publishing, so no npm token is stored and the package carries a
+provenance statement.
+
+## License
+
+MIT, in [LICENSE](LICENSE). The bundled file includes the MCP SDK (Apache-2.0)
+and other packages under their own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
