@@ -10,7 +10,7 @@ import { orient, pickSections, snapshot } from "../src/snapshot.ts";
 import { cleanCpuName, coresFromCpuinfo, parseOsRelease } from "../src/specs.ts";
 import { LocalSystem } from "../src/system.ts";
 import { formatStamp, nowInfo, pickZoneLabel, stamp, zoneNames } from "../src/timeinfo.ts";
-import { VERSION } from "../src/version.ts";
+import { PACKAGE, VERSION } from "../src/version.ts";
 import { cfg, fakeSystem, NOW, result } from "./helpers.ts";
 
 test("the home directory follows the environment, even when it changes in this process", () => {
@@ -31,9 +31,11 @@ test("the home directory follows the environment, even when it changes in this p
   }
 });
 
-test("the version constant matches package.json", () => {
+test("the version and package constants match package.json", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   expect(VERSION).toBe(manifest.version);
+  expect(PACKAGE).toBe(manifest.name);
+  expect(Object.keys(manifest.bin)).toEqual(["construkt"]);
 });
 
 // ---------------------------------------------------------------------- time

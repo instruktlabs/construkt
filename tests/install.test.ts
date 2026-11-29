@@ -27,7 +27,7 @@ const which = (name: string) => `/bin/${name}`;
 const onlyNode = (name: string) => (name === "bun" ? undefined : `/bin/${name}`);
 const nothing = () => undefined;
 
-const BUNX = { command: "bunx", args: ["construkt", "serve"] };
+const BUNX = { command: "bunx", args: ["@instruktlabs/construkt", "serve"] };
 
 /** Records harness CLI calls. `known` lists servers that `mcp get` should find. */
 function fakeCli(known: string[] = []): { runner: Runner; calls: string[][] } {
@@ -87,12 +87,17 @@ function builtCheckout(): { dir: string; bundle: string } {
 
 describe("the server command", () => {
   test("default command is the published package through bunx", () => {
-    expect(serverCommand({ which })).toEqual(["bunx", "construkt", "serve"]);
+    expect(serverCommand({ which })).toEqual(["bunx", "@instruktlabs/construkt", "serve"]);
   });
 
   test("without bun the published package goes through npx", () => {
     const npx = process.platform === "win32" ? ["cmd", "/c", "npx"] : ["npx"];
-    expect(serverCommand({ which: onlyNode })).toEqual([...npx, "-y", "construkt", "serve"]);
+    expect(serverCommand({ which: onlyNode })).toEqual([
+      ...npx,
+      "-y",
+      "@instruktlabs/construkt",
+      "serve",
+    ]);
   });
 
   test("a directory source runs that checkout's bundle", () => {
@@ -140,7 +145,7 @@ describe("the server command", () => {
     expect(serverCommand({ runtime: "node", verb: "orient", forShell: true, which })).toEqual([
       "npx",
       "-y",
-      "construkt",
+      "@instruktlabs/construkt",
       "orient",
     ]);
     expect(shellCommandLine(["bun", "/Users/O'Brien (1)/$dir/construkt.mjs", "orient"])).toBe(
@@ -158,12 +163,12 @@ describe("the server command", () => {
     expect(serverCommand({ runtime: "node", which }).slice(-4)).toEqual([
       "npx",
       "-y",
-      "construkt",
+      "@instruktlabs/construkt",
       "serve",
     ]);
     expect(serverCommand({ runtime: "bun", which: nothing })).toEqual([
       "bunx",
-      "construkt",
+      "@instruktlabs/construkt",
       "serve",
     ]);
   });
@@ -180,7 +185,7 @@ describe("json files", () => {
     const path = join(tmp, "mcp.json");
     const original = { mcpServers: { other: { command: "x", args: [] } }, theme: "dark" };
     writeFileSync(path, JSON.stringify(original), "utf8");
-    const entry = { command: "bunx", args: ["construkt", "serve"] };
+    const entry = { command: "bunx", args: ["@instruktlabs/construkt", "serve"] };
 
     expect(mergeJsonEntry(path, ["mcpServers", "construkt"], entry)).toContain(
       "added mcpServers.construkt",
@@ -218,7 +223,7 @@ describe("json files", () => {
     const path = join(tmp, "settings.json");
     const mine = { matcher: "", hooks: [{ type: "command", command: "notify.ps1" }] };
     writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [mine], Stop: [mine] } }), "utf8");
-    const command = "bunx construkt orient --client claude-code-hook";
+    const command = "bunx @instruktlabs/construkt orient --client claude-code-hook";
 
     expect(addSessionHook(path, command)).toContain("added");
     const data = read(path);
@@ -277,7 +282,17 @@ describe("harnesses", () => {
     await install("opencode", { runner, which, home, cwd, skill: false });
     expect(argvs).toEqual([
       ["/bin/opencode", "mcp", "add", "--help"],
-      ["/bin/opencode", "mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],
+      [
+        "/bin/opencode",
+        "mcp",
+        "add",
+        "--global",
+        "construkt",
+        "--",
+        "bunx",
+        "@instruktlabs/construkt",
+        "serve",
+      ],
     ]);
   });
 
@@ -293,7 +308,7 @@ describe("harnesses", () => {
     const file = join(home, ".config", "opencode", "opencode.json");
     expect(read(file).mcp.construkt).toEqual({
       type: "local",
-      command: ["bunx", "construkt", "serve"],
+      command: ["bunx", "@instruktlabs/construkt", "serve"],
       enabled: true,
     });
     expect(report[0]).toContain(file);
@@ -331,10 +346,12 @@ describe("harnesses", () => {
     expect(read(join(cwd, ".mcp.json")).mcpServers.construkt.command).toBe("bunx");
     const settings = read(join(cwd, ".claude", "settings.json"));
     const startHook = settings.hooks.SessionStart[0].hooks[0];
-    expect(startHook.command).toBe("bunx construkt orient --client claude-code-hook --hook-stdin");
+    expect(startHook.command).toBe(
+      "bunx @instruktlabs/construkt orient --client claude-code-hook --hook-stdin",
+    );
     const preHook = settings.hooks.PreToolUse[0];
     expect(preHook.matcher).toBe("mcp__construkt__orient");
-    expect(preHook.hooks[0].command).toBe("bunx construkt hook --client claude-code");
+    expect(preHook.hooks[0].command).toBe("bunx @instruktlabs/construkt hook --client claude-code");
     expect(existsSync(join(cwd, ".claude", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
   });
 
@@ -344,11 +361,11 @@ describe("harnesses", () => {
     // Codex keeps events under "hooks" in hooks.json, with timeouts in seconds.
     const codexHooks = read(join(home, ".codex", "hooks.json")).hooks;
     expect(codexHooks.SessionStart[0].hooks[0].command).toBe(
-      "bunx construkt orient --client codex-hook --hook-stdin",
+      "bunx @instruktlabs/construkt orient --client codex-hook --hook-stdin",
     );
     expect(codexHooks.PreToolUse[0].matcher).toBe("mcp__construkt__orient");
     expect(codexHooks.PreToolUse[0].hooks[0]).toMatchObject({
-      command: "bunx construkt hook --client codex",
+      command: "bunx @instruktlabs/construkt hook --client codex",
       timeout: 5,
     });
 
@@ -364,7 +381,7 @@ describe("harnesses", () => {
     const cursorHooks = read(join(cwd, ".cursor", "hooks.json"));
     expect(cursorHooks.version).toBe(1);
     expect(cursorHooks.hooks.sessionStart[0].command).toBe(
-      "bunx construkt orient --client cursor-hook --hook-stdin --hook-format cursor",
+      "bunx @instruktlabs/construkt orient --client cursor-hook --hook-stdin --hook-format cursor",
     );
     // No beforeMCPExecution: Cursor runs it for every server's tools, and wants a
     // permission answer for each, which is not construkt's to give.
@@ -383,7 +400,7 @@ describe("harnesses", () => {
     expect(geminiSettings.hooks.BeforeTool[0].matcher).toBe("mcp_construkt_orient");
     // Gemini CLI takes the timeout in milliseconds.
     expect(geminiSettings.hooks.BeforeTool[0].hooks[0]).toMatchObject({
-      command: "bunx construkt hook --client gemini",
+      command: "bunx @instruktlabs/construkt hook --client gemini",
       timeout: 5000,
     });
   });
@@ -409,9 +426,9 @@ describe("harnesses", () => {
 
     expect(added(cli.calls)).toEqual([
       ["mcp", "get", "construkt"],
-      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
-      ["mcp", "add", "--global", "construkt", "--", "bunx", "construkt", "serve"],
-      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
+      ["mcp", "add", "construkt", "--", "bunx", "@instruktlabs/construkt", "serve"],
+      ["mcp", "add", "--global", "construkt", "--", "bunx", "@instruktlabs/construkt", "serve"],
+      ["mcp", "add", "construkt", "--", "bunx", "@instruktlabs/construkt", "serve"],
     ]);
     expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
   });
@@ -446,8 +463,8 @@ describe("harnesses", () => {
     await install("cline", options);
 
     expect(cli.calls).toEqual([
-      ["mcp", "add", "construkt", "--", "bunx", "construkt", "serve"],
-      ["mcp", "add", "construkt", "--yes", "--", "bunx", "construkt", "serve"],
+      ["mcp", "add", "construkt", "--", "bunx", "@instruktlabs/construkt", "serve"],
+      ["mcp", "add", "construkt", "--yes", "--", "bunx", "@instruktlabs/construkt", "serve"],
     ]);
     // Both list skills from the shared folder; neither gets a copy of its own.
     expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);

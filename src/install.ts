@@ -28,6 +28,7 @@ import { isDeepStrictEqual } from "node:util";
 import { homeDir } from "./config.ts";
 import { which as findOnPath, ok, type Runner, run } from "./proc.ts";
 import { NAME, SKILL, skillText } from "./server.ts";
+import { PACKAGE } from "./version.ts";
 
 export const HARNESSES = [
   "claude-code",
@@ -117,7 +118,8 @@ export function serverCommand(options: CommandOptions = {}): string[] {
   const bundle = source ? localBundle(source) : undefined;
   if (bundle) return [runtime, forShell ? bundle.replace(/\\/g, "/") : bundle, verb];
 
-  const spec = source ? ["--package", source, NAME] : [NAME];
+  // The published package by default; with a spec, that package's `construkt` command.
+  const spec = source ? ["--package", source, NAME] : [PACKAGE];
   if (runtime === "bun") return ["bunx", ...spec, verb];
   // On Windows npx is a .cmd file, which most harnesses cannot start directly;
   // inside a POSIX shell (such as Claude Code's Git Bash hooks), `cmd /c` is
