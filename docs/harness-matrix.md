@@ -228,18 +228,29 @@ construkt or any tool. One run of each, so these are observations, not rates.
 |---|---|
 | Claude Code, "run the full check" (1st) | `orient` with `task: "full check", state: "start"` before `bun run check`, `state: "done"` after: 44 s recorded |
 | Claude Code, same prompt (2nd) | Ran the check without calling `orient` at all |
-| Codex, same prompt | Started the task, its shell was refused by Codex's own Windows sandbox, then `state: "drop"` with a note saying why |
+| Codex, same prompt, `workspace-write` sandbox | Started the task, its shell was refused by Codex's own Windows sandbox, then `state: "drop"` with a note saying why |
+| Codex, same prompt, sandbox bypassed (1st) | Called `orient` with no arguments, saw the 44 s run, then ran the check without clocking it |
+| Codex, same prompt, sandbox bypassed (2nd) | Clocked it with start and done (note `Exit code 0`): 37 s, shown pooled with Claude Code's run as "median 40s of 2 runs" |
 | Claude Code, "how long will the full check take?" | Read the walltime section and answered "about 45 seconds", from one earlier run, adding that the machine was busier now |
 | Codex, same question | Same answer, but passed `task` with no `state` to see that task, which opened a run that was never closed. Since changed: without `state: "start"` nothing is opened. Rerun on the changed build: both harnesses passed the name with no state, answered from the 44 s run, and opened nothing |
-| Both, "build, then run two test files" (15 s of work) | No clocking |
+| Claude Code, "build, then run two test files" (15 s session) | No clocking |
+| Codex, same prompt, sandbox bypassed | Clocked it as "bundle build and render/history tests": 4 s, a name too specific to be reused |
 | Both, a question needing no tools | No `orient` call |
 
 - **Project attribution:** both harnesses started the server in the session's
   working directory, so every task was filed under the repository the agent was
   in, with no hook installed.
-- Both agents named the task after the user's words ("full check"), and asked
-  only for the sections they needed (`sections: ["walltime"]`) on their clocking
-  calls.
+- Both agents named the full check after the user's words ("full check"), and
+  asked only for the sections they needed (`sections: ["walltime"]`) on their
+  clocking calls.
+- Across the four runs of "run the full check" that could run it, two were
+  clocked, one by each harness.
+- Every Codex session first opened the setup skill installed in
+  `~/.agents/skills` (the published 0.1.1 one, which says to call `orient` but
+  not to clock work), so its `orient` calls were not fully blind. The clocking
+  itself can only have come from the server's own descriptions.
+- The Codex runs with the sandbox bypassed were made with the user's approval,
+  in a clone of this repository with no remote.
 
 ## Storage and discovery
 
