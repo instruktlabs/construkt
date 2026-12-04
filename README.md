@@ -301,6 +301,39 @@ construkt hook [--client <name>]           pass a hook's session (and model) to 
 construkt serve [--client <name>]          run the MCP server over stdio
 ```
 
+## One coordinator across a private link
+
+This pilot adds two commands. `coordinator serve` owns the workstation's SQLite history and listens on IPv4 loopback. `connect` runs beside each agent and exposes `orient` and `walltime` over MCP stdio. The connector samples its own host and resolves its own working directory. The coordinator authenticates the device and timestamps observations and task events.
+
+**Set up the coordinator.** Build this branch with `bun install --frozen-lockfile` and `bun run build`. In the examples, `construkt` means `bun /absolute/path/to/dist/construkt.mjs` from that build on each machine. Give the coordinator a local config with an `[env]` name such as `forge` and a `[[remotes.host]]` named `mini`. For an isolated pilot, set `CONSTRUKT_CONFIG` and `CONSTRUKT_STATE` to private pilot paths for **every coordinator command**, including invite and revoke. Create each connector profile in a directory accessible only to its owner.
+
+```sh
+# On the workstation, run the coordinator and leave it listening.
+construkt coordinator serve --port 45113
+
+# In a second workstation terminal, enroll its local connector.
+construkt coordinator invite --local | construkt connect --enroll --port 45113 --profile /private/forge.json
+
+# On the laptop, forward its loopback port to the workstation over the private SSH route.
+ssh -NT -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -L 127.0.0.1:45114:127.0.0.1:45113 forge-direct
+
+# From a workstation terminal, deliver the laptop's invitation over SSH.
+construkt coordinator invite mini | ssh mini-direct 'construkt connect --enroll --port 45114 --profile /private/mini.json'
+```
+
+Use a verified SSH alias in each direction. Both ends of the forwarded port bind to loopback. Each invitation expires after ten minutes and can be redeemed once. The credential lives in the connector profile. To revoke it, run `construkt coordinator revoke mini`. Re-enrolling the same configured name rotates its credential and preserves its device ID and history.
+
+**Connect the agent.** Configure a stdio MCP server named `construkt` on each machine. Use its local Bun executable as the command and the arguments `["/path/to/dist/construkt.mjs", "connect", "--profile", "/private/mini.json"]`, substituting the local profile path. Launch the connector in the agent's workspace so Git project discovery sees that checkout. In unattended Codex tests, a per-run override of `mcp_servers.construkt.tools.orient.approval_mode="approve"` allows the agent to log test tasks. The interactive harness can use its normal approval settings.
+
+| Call | Result |
+| --- | --- |
+| `orient({})` | `running_on=mini`, `subject=mini`, `coordinator=forge`. The CPU, GPU, RAM and disk readings come from the laptop. |
+| `orient({device:"forge"})` | The coordinator measures the workstation. The agent's execution device and project still come from the laptop. |
+| `orient({device:"mini"})` from the workstation | The latest laptop sample includes the coordinator's observation time, age and freshness. Samples age to stale at 60 seconds. Reachability requires a new request from the laptop. |
+| `orient({task:"build",state:"start"})` then `state:"done"` | A receipt identifies the run. Ownership uses the authenticated device and agent session. Peers see bounded summaries of open tasks. `walltime({match:"build"})` reports the execution device's project history. |
+
+On disconnection, self-orientation still returns live machine readings. Peer reads become unavailable and task writes return an unconfirmed receipt. The connector queues nothing. For a lost acknowledgment, retry the same task event from the same session with its returned `event_id`; the coordinator keeps deduplication receipts for 24 hours. Reopen the SSH forward to reconnect an enrolled device.
+
 ## Configuration
 
 One TOML file, `~/.config/construkt/config.toml` on Linux and the platform
@@ -387,7 +420,7 @@ so calls, clocked tasks and remote caches carry over across sessions, harnesses
 and package upgrades:
 
 - **Automatic forward migrations.** Schema revisions are tracked with SQLite's
-  `PRAGMA user_version` (currently `v2`). Before migrating an existing populated
+  `PRAGMA user_version` (currently `v3`). Before migrating an existing populated
   database, construkt writes a one-time snapshot backup (`history.db.v<old>.bak`)
   and applies additive `ALTER TABLE` changes only — historical rows are never
   dropped or truncated. Databases created by a newer release are tolerated

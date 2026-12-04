@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+
 /**
  * Command line entry point: `construkt orient`, `construkt serve`, and friends.
  *
@@ -9,6 +10,7 @@
 import { parseArgs } from "node:util";
 import { callerFromEnv, mergeCaller, parseHookPayload } from "./caller.ts";
 import { applyChanges, ConfigError, configPath, describe, load as loadConfig } from "./config.ts";
+import { deviceCommand } from "./connect.ts";
 import { candidates, discover } from "./discover.ts";
 import { Store } from "./history.ts";
 import { HARNESSES, HOOK_HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
@@ -25,6 +27,10 @@ const USAGE = `usage: construkt <command> [options]
 Tells an agent where it is running: machine, load, reachable hosts, user, date and local time.
 
 commands:
+  coordinator serve [--port N] | invite <name|--local> | revoke <name|--local>
+            run a private loopback coordinator or manage a device credential
+  connect --profile PATH [--enroll --port N]
+            serve device-aware MCP over stdio, or enroll with a code on stdin
   orient    print the snapshot
               -s, --sections <list>  comma separated: time,env,remotes,storage,user,history,
                                      walltime (storage without env includes local disks)
@@ -391,6 +397,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const [command, ...rest] = argv;
   try {
     switch (command) {
+      case "coordinator":
+      case "connect":
+        try {
+          return await deviceCommand(command, rest);
+        } catch (e) {
+          complain(String(e));
+          return 1;
+        }
       case "orient":
         return await cmdOrient(rest);
       case "serve":

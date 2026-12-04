@@ -9,6 +9,8 @@ import type { TaskKind, TaskRun, TaskStat } from "./model.ts";
 
 /** Who opened a run: the session id where the harness gives one, else the server process. */
 export interface TaskOwner {
+  device?: string;
+  eventId?: string;
   owner: string;
   client?: string;
   model?: string;
@@ -139,6 +141,7 @@ export function outlierBaseline(took: number, prior: number[]): number | undefin
 
 /** A run as read back for statistics, newest first. */
 export interface FinishedRow {
+  device_id?: string;
   project?: string;
   key: string;
   task: string;
@@ -160,6 +163,7 @@ export function statOf(rows: FinishedRow[]): TaskStat {
     max_s: Math.max(...window),
     last: first.ended,
   };
+  if (first.device_id) stat.device_id = first.device_id;
   if (first.kind === "milestone") stat.kind = "milestone";
   return stat;
 }
@@ -168,7 +172,8 @@ export function statOf(rows: FinishedRow[]): TaskStat {
 export function groupRuns<T extends FinishedRow>(rows: T[]): Map<string, T[]> {
   const groups = new Map<string, T[]>();
   for (const row of rows) {
-    const id = groupId(row.project, row.key, row.kind);
+    const base = groupId(row.project, row.key, row.kind);
+    const id = row.device_id ? JSON.stringify([row.device_id, base]) : base;
     const list = groups.get(id);
     if (list) list.push(row);
     else groups.set(id, [row]);
