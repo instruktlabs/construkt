@@ -94,6 +94,15 @@ test("forwarded ports, scoped pairing, directed observations and retry receipts"
       local.token,
     );
     expect(report.walltime.total_runs).toBe(0);
+    const peerReport = await call(
+      "walltime",
+      { session: "other", project: "game", match: "build" },
+      pair.token,
+    );
+    expect(peerReport.walltime).toMatchObject({
+      device_id: d.id,
+      tasks: [{ device_id: d.id, list: [{ device_id: d.id }] }],
+    });
     store.revokeDevice(d.id);
     expect((await request("orient", payload, pair.token)).status).toBe(403);
     const renewed = await call("pair", { code: invite(store, d) });

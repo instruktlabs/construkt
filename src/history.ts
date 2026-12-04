@@ -564,6 +564,7 @@ export class Store {
         }
       }
       outcome = this.#applyTask(db, now, who, event, keep);
+      if (who.device && outcome.run) outcome.run.device_id = who.device;
       if (who.eventId) {
         query(db, "DELETE FROM device_events WHERE ts < ?", (q) => q.run(now.getTime() - 86400000));
         query(
@@ -776,6 +777,7 @@ export class Store {
       const staleOwnCount = ownRows.length - freshOwn.length;
       const open = freshOwn.slice(0, OPEN_SHOW).map(
         (row): TaskRun => ({
+          device_id: who.device,
           project: text(row.project),
           task: String(row.title),
           ...maybeKind(normalizeKind(text(row.kind))),
@@ -812,6 +814,7 @@ export class Store {
       const shown = rows.filter((row) => row.id !== focus?.skip).slice(0, Math.max(0, show));
       const recent = shown.map((row): TaskRun => {
         const run: TaskRun = {
+          device_id: who.device,
           project: row.project,
           task: row.task,
           ...maybeKind(row.kind),
@@ -875,7 +878,7 @@ export class Store {
     match: string | undefined,
     limit: number,
     kindFilter: TaskKindFilter = "all",
-    device = "local",
+    device?: string,
   ): WalltimeReport {
     const needle = match ? taskKey(match) : undefined;
     const rows = this.#use((db) => this.#finished(db, undefined, device)).filter(
@@ -900,8 +903,10 @@ export class Store {
               note: latest.note,
             }
           : statOf(runs);
+      if (device) summary.device_id = device;
       if (needle && budget > 0) {
         summary.list = runs.slice(0, budget).map((row, index) => ({
+          device_id: device,
           prior_median_s: row.kind === "work" ? priorMedian(runs, index) : undefined,
           started: row.started,
           ended: row.ended,
@@ -931,6 +936,7 @@ export class Store {
       others.sort((a, b) => b.tasks - a.tasks || a.project.localeCompare(b.project));
     }
     return {
+      device_id: device,
       project,
       match: needle,
       kind: kindFilter === "all" ? undefined : kindFilter,

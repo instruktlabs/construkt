@@ -231,10 +231,11 @@ export type TaskSummary = (
       last_took_s: number;
       note?: string;
     }
-) & { list?: TaskRun[] };
+) & { device_id?: string; list?: TaskRun[] };
 
 /** What the walltime tool returns. */
 export interface WalltimeReport {
+  device_id?: string;
   project?: string;
   match?: string;
   kind?: TaskKind | "all";
