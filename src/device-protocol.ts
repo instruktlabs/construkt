@@ -54,7 +54,12 @@ export const orientInput = z.object({
   state: z.enum(["start", "done", "drop"]).optional(),
   kind: z.enum(["work", "milestone"]).optional(),
   note: line(240).optional(),
-  event_id: z.uuid().optional().describe("Reuse on retry of an unconfirmed task event."),
+  event_id: z
+    .uuid()
+    .optional()
+    .describe(
+      "Omit for each new action, including done after start. Supply the previous event ID only to retry the exact same unconfirmed action.",
+    ),
 });
 export const reportInput = z.object({
   match: line(64).optional(),

@@ -5,7 +5,7 @@ description: Set up, change, or troubleshoot the construkt MCP server (machine n
 
 # construkt setup
 
-construkt is an MCP server (`v0.3.0`) that tells you where you are running. Its
+construkt is an MCP server (`v0.4.0`) that tells you where you are running. Its
 `orient` tool returns the machine (OS, CPU, RAM, GPU, each disk with free space
 and kind), its current load, the other machines and cloud storage you can reach,
 who you are working for, local time with timezone, and task wall-time history.

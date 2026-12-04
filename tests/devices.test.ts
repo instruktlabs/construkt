@@ -1,13 +1,55 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaults } from "../src/config.ts";
 import { coordinator, invite } from "../src/coordinator.ts";
 import { Store } from "../src/history.ts";
+
+test("Node enrollment accepts an invitation arriving later on stdin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "construkt-enroll-"));
+  const store = new Store(join(dir, "state.db"));
+  const server = coordinator(defaults("", { env_name: "primary" }), store);
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = String((server.address() as AddressInfo).port);
+  const profile = join(dir, "device.json");
+  const child = spawn(
+    "node",
+    [
+      join(import.meta.dir, "../dist/construkt.mjs"),
+      "connect",
+      "--enroll",
+      "--port",
+      port,
+      "--profile",
+      profile,
+    ],
+    { stdio: ["pipe", "ignore", "pipe"], windowsHide: true },
+  );
+  const exit = new Promise<number | null>((ok, fail) => {
+    child.once("error", fail);
+    child.once("exit", ok);
+  });
+  const device = { id: "peer-test", label: "test" };
+  const code = invite(store, device);
+  const send = setTimeout(() => child.stdin.end(`${code}\n`), 250);
+  try {
+    expect(await exit).toBe(0);
+    expect(JSON.parse(readFileSync(profile, "utf8")).device).toEqual(device);
+  } finally {
+    clearTimeout(send);
+    child.kill();
+    await new Promise<void>((ok) => {
+      server.close(() => ok());
+      server.closeAllConnections();
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("forwarded ports, scoped pairing, directed observations and retry receipts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "construkt-peer-"));

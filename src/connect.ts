@@ -150,7 +150,13 @@ export async function deviceCommand(command: string, argv: string[]) {
     throw Error("Supply --profile PATH in a private directory");
   const path = resolve(values.profile);
   if (values.enroll) {
-    const code = readFileSync(0, "utf8").trim();
+    // SSH can hand Node a nonblocking stdin before the invitation has arrived.
+    let input = "";
+    for await (const chunk of process.stdin) {
+      input += chunk.toString("utf8");
+      if (input.length > 256) throw Error("Invalid enrollment code");
+    }
+    const code = input.trim();
     const response = await post(port, "pair", { code });
     const data = profile.parse({ ...(response as object), port });
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
