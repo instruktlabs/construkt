@@ -97,9 +97,9 @@ export function defaults(path: string, overrides: Partial<Config> = {}): Config 
     storage_timeout_s: 5,
     storage_cache_s: 3600,
     stores: [],
-    history_keep: 200,
+    history_keep: 2000,
     history_show: 2,
-    walltime_keep: 500,
+    walltime_keep: 2000,
     walltime_show: 3,
     lock: false,
     problems: [],
@@ -234,9 +234,9 @@ const SCALARS: Record<string, [keyof Config, Check]> = {
   "remotes.cache_s": ["remotes_cache_s", numberRange(0, 3600)],
   "storage.timeout_s": ["storage_timeout_s", numberRange(1, 60)],
   "storage.cache_s": ["storage_cache_s", numberRange(0, 86400)],
-  "history.keep": ["history_keep", intRange(0, 10000)],
+  "history.keep": ["history_keep", intRange(0, 50000)],
   "history.show": ["history_show", intRange(0, 20)],
-  "walltime.keep": ["walltime_keep", intRange(0, 10000)],
+  "walltime.keep": ["walltime_keep", intRange(0, 50000)],
   "walltime.show": ["walltime_show", intRange(0, 20)],
   "server.lock": ["lock", bool],
 };
@@ -618,6 +618,11 @@ export function describe(path: string = configPath()): string {
   const lines = [`config file: ${cfg.path}`];
   if (!cfg.exists) lines.push("status: no config file yet; defaults are in use");
   else lines.push(cfg.lock ? "status: locked (config_set is disabled)" : "status: editable");
+  if (cfg.exists && !cfg.env_notes && !cfg.user_name && !cfg.user_notes) {
+    lines.push(
+      "note: machine notes and user info are not set yet (env.notes, user.name, user.notes)",
+    );
+  }
   lines.push(...cfg.problems.map((problem) => `problem: ${problem}`));
   lines.push(
     "",

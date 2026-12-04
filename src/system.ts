@@ -25,6 +25,8 @@ export interface StaticSpecs {
 /** Anything that can describe the machine a snapshot is taken on. */
 export interface System {
   env(cfg: Config): Promise<Env>;
+  /** Lightweight local disk query (skips CPU sample and nvidia-smi when implemented). */
+  disksOnly?(cfg: Config): Promise<Disk[]>;
 }
 
 const GIB = 1024 ** 3;
@@ -216,6 +218,15 @@ export class LocalSystem implements System {
     const cores = await specs.physicalCores(this.#runner);
     if (cores !== undefined) this.#writeCache({ key, cores });
     return cores;
+  }
+
+  /** Local disks with cached/detected kinds, without paying for a CPU sample or nvidia-smi. */
+  async disksOnly(cfg: Config): Promise<Disk[]> {
+    const diskList = await disks(cfg.env_disks);
+    const kinds = await this.#driveKinds(diskList);
+    return diskList.map((disk) =>
+      kinds[disk.mount] ? { ...disk, kind: kinds[disk.mount] } : disk,
+    );
   }
 
   async env(cfg: Config): Promise<Env> {

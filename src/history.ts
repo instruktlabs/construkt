@@ -10,25 +10,54 @@
  * Callers treat any failure here as "history unavailable", never as an error.
  */
 
-import { existsSync, mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { type Caller, normalizeFamily } from "./caller.ts";
 import { statePath } from "./config.ts";
-import type { History, TaskRun, TaskSummary, Walltime, WalltimeReport } from "./model.ts";
+import type {
+  History,
+  StatsCount,
+  StatsReport,
+  TaskKind,
+  TaskRun,
+  TaskSummary,
+  Walltime,
+  WalltimeReport,
+} from "./model.ts";
 import { stamp } from "./timeinfo.ts";
+import { VERSION } from "./version.ts";
 import {
   type FinishedRow,
   groupId,
   groupRuns,
+  KNOWN_SHOW,
+  normalizeKind,
   OPEN_MAX,
+  OPEN_SHOW,
+  OTHER_OPEN_S,
+  OTHER_SHOW,
+  outlierBaseline,
   STALE_OPEN_S,
+  STALE_SHOW_S,
+  STAT_WINDOW,
   statOf,
   type TaskEvent,
+  type TaskKindFilter,
   type TaskOutcome,
   type TaskOwner,
   taskKey,
 } from "./walltime.ts";
+
+/**
+ * Current SQLite schema version stored in `PRAGMA user_version`.
+ *
+ * Legacy v0.1/v0.2 databases have `user_version = 0`. Upgrading a populated
+ * database writes a one-time backup (`<path>.v<old>.bak`) and runs additive
+ * migrations only — historical rows are never dropped or truncated.
+ */
+export const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS calls (
@@ -38,7 +67,8 @@ CREATE TABLE IF NOT EXISTS calls (
     format TEXT NOT NULL,
     client TEXT,
     model TEXT,
-    session TEXT
+    session TEXT,
+    version TEXT
 );
 CREATE TABLE IF NOT EXISTS remotes (
     name TEXT PRIMARY KEY,
@@ -62,10 +92,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     project TEXT COLLATE NOCASE,
     key TEXT NOT NULL,
     title TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'work',
     note TEXT,
     owner TEXT NOT NULL,
     client TEXT,
     model TEXT,
+    version TEXT,
     started TEXT NOT NULL,
     updated TEXT NOT NULL,
     ended TEXT,
@@ -90,7 +122,10 @@ interface Database {
   close(): void;
 }
 
-type DatabaseClass = new (path: string) => Database;
+type DatabaseClass = new (
+  path: string,
+  options?: { readonly?: boolean; readOnly?: boolean },
+) => Database;
 
 let sqlite: DatabaseClass | undefined;
 
@@ -137,6 +172,7 @@ const text = (value: Value | undefined): string | undefined =>
 
 interface TaskRow extends FinishedRow {
   id: number;
+  kind: TaskKind;
   started: string;
   note?: string;
   client?: string;
@@ -149,6 +185,7 @@ function taskRow(row: Row): TaskRow {
     project: text(row.project),
     key: String(row.key),
     task: String(row.title),
+    kind: normalizeKind(text(row.kind)),
     started: String(row.started),
     ended: String(row.ended ?? ""),
     took_s: Number(row.took_s ?? 0),
@@ -158,7 +195,24 @@ function taskRow(row: Row): TaskRow {
   };
 }
 
-const FINISHED_COLUMNS = "id, project, key, title, note, client, model, started, ended, took_s";
+const FINISHED_COLUMNS =
+  "id, project, key, title, kind, note, client, model, started, ended, took_s";
+
+function maybeKind(kind: TaskKind): { kind: TaskKind } | Record<string, never> {
+  return kind === "milestone" ? { kind: "milestone" } : {};
+}
+
+function priorMedian(rows: TaskRow[], index: number): number | undefined {
+  const prior = rows.slice(index + 1, index + 1 + STAT_WINDOW).map((r) => r.took_s);
+  return outlierBaseline(rows[index]!.took_s, prior);
+}
+
+function sortCounts(counts: Map<string, number>, limit?: number): StatsCount[] {
+  const list = [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return limit === undefined ? list : list.slice(0, limit);
+}
 
 const sameProject = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
 
@@ -185,12 +239,72 @@ export class Store {
     this.#busyMs = Math.round(busyTimeoutS * 1000);
   }
 
-  #migrate(db: Database): void {
-    const columns = new Set(
-      query(db, "PRAGMA table_info(calls)", (info) => info.all()).map((row) => String(row.name)),
+  #version(db: Database): number {
+    return Number(query(db, "PRAGMA user_version", (s) => s.get())?.user_version);
+  }
+
+  #readOnly(): Database {
+    const Sqlite = databaseClass();
+    return new Sqlite(this.path, process.versions.bun ? { readonly: true } : { readOnly: true });
+  }
+
+  // The migration holds BEGIN IMMEDIATE on another connection throughout this snapshot.
+  #backupBeforeMigrate(fromVersion: number): void {
+    const dest = `${this.path}.v${fromVersion}.bak`;
+    const temp = `${dest}.${randomUUID()}.tmp`;
+    try {
+      const reader = this.#readOnly();
+      try {
+        query(reader, "VACUUM INTO ?", (s) => s.run(temp));
+      } finally {
+        reader.close();
+      }
+      const backup = new Store(temp).#readOnly();
+      try {
+        if (
+          this.#version(backup) !== fromVersion ||
+          query(backup, "PRAGMA integrity_check", (s) => s.get())?.integrity_check !== "ok"
+        ) {
+          throw new Error("snapshot verification failed");
+        }
+      } finally {
+        backup.close();
+      }
+      // Preserve a previous snapshot after an interrupted upgrade or a restored database.
+      renameSync(temp, existsSync(dest) ? `${dest}.${randomUUID()}.bak` : dest);
+    } catch (error) {
+      throw new Error(`history backup failed; migration stopped: ${error}`);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+
+  #tableColumns(db: Database, table: string): Set<string> {
+    return new Set(
+      query(db, `PRAGMA table_info(${table})`, (info) => info.all()).map((row) => String(row.name)),
     );
-    if (!columns.has("model")) db.exec("ALTER TABLE calls ADD COLUMN model TEXT");
-    if (!columns.has("session")) db.exec("ALTER TABLE calls ADD COLUMN session TEXT");
+  }
+
+  #migrate(db: Database): void {
+    const current = this.#version(db);
+    if (current >= SCHEMA_VERSION) return;
+    const tables = query(
+      db,
+      "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      (s) => s.all(),
+    );
+    if (tables.length && this.path !== ":memory:") this.#backupBeforeMigrate(current);
+    db.exec(SCHEMA);
+    const callsCols = this.#tableColumns(db, "calls");
+    const tasksCols = this.#tableColumns(db, "tasks");
+    if (!callsCols.has("model")) db.exec("ALTER TABLE calls ADD COLUMN model TEXT");
+    if (!callsCols.has("session")) db.exec("ALTER TABLE calls ADD COLUMN session TEXT");
+    if (!callsCols.has("version")) db.exec("ALTER TABLE calls ADD COLUMN version TEXT");
+    if (!tasksCols.has("kind")) {
+      db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'work'");
+    }
+    if (!tasksCols.has("version")) db.exec("ALTER TABLE tasks ADD COLUMN version TEXT");
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
   #open(): Database {
@@ -201,14 +315,22 @@ export class Store {
     const db = new Database(this.path);
     try {
       db.exec(`PRAGMA busy_timeout = ${this.#busyMs}`);
-      if (!this.#ready) {
+      if (!this.#ready && this.#version(db) <= SCHEMA_VERSION) {
+        if (this.#version(db) < SCHEMA_VERSION) {
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            this.#migrate(db);
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw new Error(`history migration stopped: ${error}`);
+          }
+        }
         try {
           db.exec("PRAGMA journal_mode = WAL");
         } catch {
           // some filesystems cannot do WAL; the default journal still works
         }
-        db.exec(SCHEMA);
-        this.#migrate(db);
         this.#ready = true;
       }
     } catch (error) {
@@ -243,6 +365,8 @@ export class Store {
     this.#use((db) => {
       db.exec("BEGIN IMMEDIATE");
       try {
+        if (this.#version(db) > SCHEMA_VERSION)
+          throw new Error("newer history schema; writes disabled");
         work(db);
         db.exec("COMMIT");
       } catch (error) {
@@ -264,13 +388,14 @@ export class Store {
     format: string,
     client: string | undefined,
     keep: number,
-    meta?: { model?: string; session?: string },
+    meta?: { model?: string; session?: string; version?: string },
   ): void {
     this.#write((db) => {
       if (keep > 0) {
         query(
           db,
-          "INSERT INTO calls (ts, sections, format, client, model, session) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO calls (ts, sections, format, client, model, session, version) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
           (insert) =>
             insert.run(
               stamp(now),
@@ -279,6 +404,7 @@ export class Store {
               client ?? null,
               meta?.model ?? null,
               meta?.session ?? null,
+              meta?.version ?? VERSION,
             ),
         );
       }
@@ -352,6 +478,7 @@ export class Store {
     now: Date,
     client: string | undefined,
     maxAgeS = 10,
+    session?: string,
   ): (Caller & { cwd?: string }) | undefined {
     const cutoff = stamp(new Date(now.getTime() - maxAgeS * 1000));
     const expiry = stamp(new Date(now.getTime() - 30_000));
@@ -359,13 +486,20 @@ export class Store {
     let found: (Caller & { cwd?: string }) | undefined;
     this.#write((db) => {
       query(db, "DELETE FROM pending_context WHERE ts < ?", (prune) => prune.run(expiry));
-      const row = query(
+      const candidates = query(
         db,
-        "SELECT id, client, model, session, cwd FROM pending_context " +
-          "WHERE ts >= ? AND (? IS NULL OR family IS NULL OR family = ?) " +
-          "ORDER BY id DESC LIMIT 1",
-        (select) => select.get(cutoff, family ?? null, family ?? null),
+        "SELECT id, client, model, session, cwd FROM pending_context WHERE ts >= ? " +
+          "AND (? IS NULL OR family IS NULL OR family = ?) AND (? IS NULL OR session = ?) ORDER BY id DESC",
+        (select) =>
+          select.all(cutoff, family ?? null, family ?? null, session ?? null, session ?? null),
       );
+      // Ambiguous tickets cannot safely attribute a directory; leave them for identifiable calls.
+      if (
+        new Set(candidates.map((r) => JSON.stringify([r.session, r.cwd, r.model, r.client])))
+          .size !== 1
+      )
+        return;
+      const row = candidates[0];
       if (!row) return;
       query(db, "DELETE FROM pending_context WHERE id = ?", (del) => del.run(row.id!));
       found = {
@@ -404,71 +538,105 @@ export class Store {
       }
       const open = query(
         db,
-        "SELECT id, started, note FROM tasks WHERE ended IS NULL AND owner = ? AND key = ? " +
+        "SELECT id, kind, started, note FROM tasks WHERE ended IS NULL AND owner = ? AND key = ? " +
           "AND project IS ? ORDER BY id DESC LIMIT 1",
         (select) => select.get(who.owner, key, project),
       );
       const remove = (id: Value) =>
         query(db, "DELETE FROM tasks WHERE id = ?", (del) => del.run(id));
-      const insert = (): number => {
+      const openKind = open ? normalizeKind(text(open.kind)) : undefined;
+      const insert = (kind: TaskKind): number => {
         query(
           db,
-          "INSERT INTO tasks (project, key, title, note, owner, client, model, started, updated) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO tasks (project, key, title, kind, note, owner, client, model, version, started, updated) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           (add) =>
             add.run(
               project,
               key,
               event.task,
+              kind,
               event.note ?? null,
               who.owner,
               who.client ?? null,
               who.model ?? null,
+              who.version ?? VERSION,
               when,
               when,
             ),
         );
         return Number(query(db, "SELECT last_insert_rowid() AS id", (last) => last.get())?.id);
       };
-      const opened = (action: TaskOutcome["action"]): TaskOutcome => ({
+      const opened = (action: TaskOutcome["action"], kind: TaskKind): TaskOutcome => ({
         action,
-        id: insert(),
+        id: insert(kind),
         run: {
           project: event.project,
           task: event.task,
+          ...maybeKind(kind),
           started: when,
           age_s: 0,
           note: event.note,
         },
       });
 
+      if (openKind && event.kind && event.kind !== openKind && event.state !== "start") {
+        outcome = { action: "conflict" };
+        return;
+      }
       if (event.state === "start") {
         if (open) remove(open.id!);
-        outcome = opened(open ? "restarted" : "opened");
+        const kind = event.kind ?? "work";
+        outcome = opened(open ? "restarted" : "opened", kind);
       } else if (event.state === "drop") {
         if (open) {
+          const started = String(open.started);
+          const kind = openKind ?? "work";
           remove(open.id!);
-          outcome = { action: "dropped" };
+          outcome = {
+            action: "dropped",
+            id: Number(open.id),
+            run: {
+              project: event.project,
+              task: event.task,
+              ...maybeKind(kind),
+              started,
+              age_s: secondsBetween(started, now),
+              note: event.note ?? text(open.note),
+            },
+          };
         }
       } else if (event.state === "done") {
         if (open) {
           const started = String(open.started);
           const took = secondsBetween(started, now);
+          const kind = openKind ?? "work";
           query(
             db,
-            "UPDATE tasks SET title = ?, note = COALESCE(?, note), updated = ?, ended = ?, " +
+            "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ?, ended = ?, " +
               "took_s = ? WHERE id = ?",
-            (update) => update.run(event.task, event.note ?? null, when, when, took, open.id!),
+            (update) =>
+              update.run(event.task, kind, event.note ?? null, when, when, took, open.id!),
           );
+          const previous =
+            kind === "work"
+              ? query(
+                  db,
+                  "SELECT took_s FROM tasks WHERE project IS ? AND key = ? AND kind = 'work' AND ended IS NOT NULL AND id != ? ORDER BY ended DESC, id DESC LIMIT ?",
+                  (q) => q.all(project, key, open.id!, STAT_WINDOW).map((r) => Number(r.took_s)),
+                )
+              : [];
           outcome = {
             action: "finished",
             id: Number(open.id),
             run: {
               project: event.project,
               task: event.task,
+              ...maybeKind(kind),
               started,
               ended: when,
               took_s: took,
+              prior_median_s: outlierBaseline(took, previous),
               note: event.note ?? text(open.note),
             },
           };
@@ -477,10 +645,11 @@ export class Store {
         // A check-in only continues a run. With nothing open it records nothing, so naming a
         // task just to see what it took before never starts a clock.
         const started = String(open.started);
+        const kind = openKind ?? "work";
         query(
           db,
-          "UPDATE tasks SET title = ?, note = COALESCE(?, note), updated = ? WHERE id = ?",
-          (update) => update.run(event.task, event.note ?? null, when, open.id!),
+          "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ? WHERE id = ?",
+          (update) => update.run(event.task, kind, event.note ?? null, when, open.id!),
         );
         outcome = {
           action: "continued",
@@ -488,6 +657,7 @@ export class Store {
           run: {
             project: event.project,
             task: event.task,
+            ...maybeKind(kind),
             started,
             age_s: secondsBetween(started, now),
             note: event.note ?? text(open.note),
@@ -539,50 +709,107 @@ export class Store {
     who: TaskOwner,
     project: string | undefined,
     show: number,
-    focus?: { key: string; skip?: number },
+    focus?: { key: string; kind?: TaskKind; skip?: number },
   ): Walltime {
     return this.#use((db) => {
-      const stale = stamp(new Date(now.getTime() - STALE_OPEN_S * 1000));
-      const open = query(
+      const expireCutoff = stamp(new Date(now.getTime() - STALE_OPEN_S * 1000));
+      const staleCutoff = stamp(new Date(now.getTime() - STALE_SHOW_S * 1000));
+      const otherCutoff = stamp(new Date(now.getTime() - OTHER_OPEN_S * 1000));
+
+      const ownRows = query(
         db,
-        "SELECT project, title, note, started FROM tasks WHERE ended IS NULL AND owner = ? " +
-          "AND updated >= ? ORDER BY updated DESC, id DESC LIMIT 3",
-        (select) => select.all(who.owner, stale),
-      ).map(
+        "SELECT project, title, kind, note, started, updated FROM tasks " +
+          "WHERE ended IS NULL AND owner = ? AND updated >= ? ORDER BY updated DESC, id DESC",
+        (select) => select.all(who.owner, expireCutoff),
+      );
+      const freshOwn = ownRows.filter((row) => String(row.updated) >= staleCutoff);
+      const staleOwnCount = ownRows.length - freshOwn.length;
+      const open = freshOwn.slice(0, OPEN_SHOW).map(
         (row): TaskRun => ({
           project: text(row.project),
           task: String(row.title),
+          ...maybeKind(normalizeKind(text(row.kind))),
           started: String(row.started),
           age_s: secondsBetween(String(row.started), now),
           note: text(row.note),
         }),
       );
+
+      const otherRows = query(
+        db,
+        "SELECT project, title, kind, client, started, updated FROM tasks " +
+          "WHERE ended IS NULL AND owner != ? AND updated > ? ORDER BY updated DESC, id DESC",
+        (select) => select.all(who.owner, otherCutoff),
+      );
+      const elsewhere = otherRows.slice(0, OTHER_SHOW).map(
+        (row): TaskRun => ({
+          project: text(row.project),
+          task: String(row.title),
+          ...maybeKind(normalizeKind(text(row.kind))),
+          client: text(row.client),
+          updated_age_s: secondsBetween(String(row.updated), now),
+          started: String(row.started),
+          age_s: secondsBetween(String(row.started), now),
+        }),
+      );
+
       const rows = this.#finished(db, project);
-      const groups = groupRuns(rows);
+      const workRows = rows.filter((row) => row.kind === "work");
+      const milestoneRows = rows.filter((row) => row.kind === "milestone");
+      const workGroups = groupRuns(workRows);
+      const allGroups = groupRuns(rows);
       const shown = rows.filter((row) => row.id !== focus?.skip).slice(0, Math.max(0, show));
       const recent = shown.map((row): TaskRun => {
-        const runs = groups.get(groupId(row.project, row.key))!;
         const run: TaskRun = {
           project: row.project,
           task: row.task,
+          ...maybeKind(row.kind),
           started: row.started,
           ended: row.ended,
+          ...(row.kind === "milestone" ? { note: row.note } : {}),
           took_s: row.took_s,
         };
-        if (runs.length > 1) {
-          const stat = statOf(runs);
-          run.runs = stat.runs;
-          run.median_s = stat.median_s;
+        if (row.kind === "work") {
+          const runs = workGroups.get(groupId(row.project, row.key, "work"))!;
+          run.prior_median_s = priorMedian(runs, runs.indexOf(row));
+          if (runs.length > 1) {
+            const stat = statOf(runs);
+            run.runs = stat.runs;
+            run.median_s = stat.median_s;
+          }
         }
         return run;
       });
-      const result: Walltime = { project, tasks: groups.size, open, recent };
-      if (focus) {
-        const id = groupId(project, focus.key);
-        const runs = groups.get(id);
-        const visible = shown.some((row) => groupId(row.project, row.key) === id);
-        if (runs && (focus.skip !== undefined || !visible)) result.same = statOf(runs);
+
+      const result: Walltime = { project, tasks: allGroups.size, open, recent };
+      if (milestoneRows.length > 0) result.milestones = milestoneRows.length;
+      if (freshOwn.length > OPEN_SHOW) result.open_more = freshOwn.length - OPEN_SHOW;
+      if (staleOwnCount > 0) result.stale_open = staleOwnCount;
+      if (elsewhere.length > 0) result.elsewhere = elsewhere;
+      if (otherRows.length > OTHER_SHOW) result.elsewhere_more = otherRows.length - OTHER_SHOW;
+
+      const visibleWorkIds = new Set(
+        shown
+          .filter((row) => row.kind === "work")
+          .map((row) => groupId(row.project, row.key, "work")),
+      );
+      if (focus && (focus.kind ?? "work") === "work") {
+        const id = groupId(project, focus.key, "work");
+        const runs = workGroups.get(id);
+        if (runs && (focus.skip !== undefined || !visibleWorkIds.has(id))) {
+          result.same = statOf(runs);
+          visibleWorkIds.add(id);
+        }
       }
+
+      // Surface established repeatable "work" keys not already visible so agents reuse names.
+      const repeated = [...workGroups.entries()]
+        .filter(([id, runs]) => runs.length >= 2 && !visibleWorkIds.has(id))
+        .map(([, runs]) => statOf(runs))
+        .sort((a, b) => b.runs - a.runs || b.last.localeCompare(a.last))
+        .slice(0, KNOWN_SHOW);
+      if (repeated.length > 0) result.known = repeated;
+
       return result;
     });
   }
@@ -596,23 +823,40 @@ export class Store {
     project: string | undefined,
     match: string | undefined,
     limit: number,
+    kindFilter: TaskKindFilter = "all",
   ): WalltimeReport {
     const needle = match ? taskKey(match) : undefined;
     const rows = this.#use((db) => this.#finished(db, undefined)).filter(
-      (row) => !needle || row.key.includes(needle),
+      (row) =>
+        (!needle || row.key.includes(needle)) && (kindFilter === "all" || row.kind === kindFilter),
     );
     const inScope =
       project === undefined ? rows : rows.filter((row) => sameProject(row.project, project));
     const groups = [...groupRuns(inScope).values()];
     let budget = Math.max(0, limit);
     const tasks = groups.slice(0, Math.max(1, limit)).map((runs): TaskSummary => {
-      const summary: TaskSummary = statOf(runs);
+      const latest = runs[0]!;
+      const summary: TaskSummary =
+        latest.kind === "milestone"
+          ? {
+              project: latest.project,
+              task: latest.task,
+              kind: "milestone",
+              runs: runs.length,
+              last: latest.ended,
+              last_took_s: latest.took_s,
+              note: latest.note,
+            }
+          : statOf(runs);
       if (needle && budget > 0) {
-        summary.list = runs.slice(0, budget).map((row) => ({
+        summary.list = runs.slice(0, budget).map((row, index) => ({
+          prior_median_s: row.kind === "work" ? priorMedian(runs, index) : undefined,
           started: row.started,
           ended: row.ended,
+          ...(row.kind === "milestone" ? { note: row.note } : {}),
           took_s: row.took_s,
           task: row.task,
+          ...maybeKind(row.kind),
           project: row.project,
           note: row.note,
           client: row.client,
@@ -629,7 +873,7 @@ export class Store {
         if (!row.project || sameProject(row.project, project)) continue;
         const id = row.project.toLowerCase();
         if (!count.has(id)) count.set(id, { name: row.project, keys: new Set() });
-        count.get(id)!.keys.add(row.key);
+        count.get(id)!.keys.add(`${row.kind}\u0000${row.key}`);
       }
       for (const { name, keys } of count.values()) others.push({ project: name, tasks: keys.size });
       others.sort((a, b) => b.tasks - a.tasks || a.project.localeCompare(b.project));
@@ -637,11 +881,187 @@ export class Store {
     return {
       project,
       match: needle,
+      kind: kindFilter === "all" ? undefined : kindFilter,
       tasks: groups.length > 0 ? tasks : [],
       total_tasks: groups.length,
       total_runs: inScope.length,
       others,
     };
+  }
+
+  // ------------------------------------------------------------------ stats
+
+  /** Read-only telemetry summary of persisted calls and tasks for `construkt stats`. */
+  stats(now: Date, limits: { historyKeep: number; walltimeKeep: number }): StatsReport {
+    if (this.path !== ":memory:" && !existsSync(this.path)) {
+      return {
+        path: this.path,
+        exists: false,
+        schema_version: 0,
+        calls: {
+          retained: 0,
+          keep: limits.historyKeep,
+          last_24h: 0,
+          last_7d: 0,
+          by_day: [],
+          by_client: [],
+          by_model: [],
+          by_version: [],
+          by_section: [],
+        },
+        tasks: {
+          total: 0,
+          finished: 0,
+          keep: limits.walltimeKeep,
+          open: 0,
+          stale_open: 0,
+          work: 0,
+          milestones: 0,
+          distinct_work_keys: 0,
+          repeated_work_keys: 0,
+          by_project: [],
+          top_repeated: [],
+        },
+      };
+    }
+    const dayAgo = stamp(new Date(now.getTime() - 24 * 3600 * 1000));
+    const weekAgo = stamp(new Date(now.getTime() - 7 * 24 * 3600 * 1000));
+    const staleCutoff = stamp(new Date(now.getTime() - STALE_SHOW_S * 1000));
+    const db = this.#readOnly();
+    try {
+      db.exec("BEGIN");
+      const schemaVersion = Number(
+        query(db, "PRAGMA user_version", (s) => s.get())?.user_version ?? 0,
+      );
+      let callsSeq: number | undefined;
+      let tasksSeq: number | undefined;
+      try {
+        for (const row of query(db, "SELECT name, seq FROM sqlite_sequence", (s) => s.all())) {
+          if (row.name === "calls") callsSeq = Number(row.seq);
+          if (row.name === "tasks") tasksSeq = Number(row.seq);
+        }
+      } catch {
+        // sqlite_sequence is created only after the first AUTOINCREMENT insert
+      }
+
+      const callCols = this.#tableColumns(db, "calls");
+      const optional = (col: string) => (callCols.has(col) ? col : `NULL AS ${col}`);
+      const callRows = query(
+        db,
+        `SELECT ts, sections, client, ${optional("model")}, ${optional("version")} FROM calls ORDER BY id ASC`,
+        (s) => s.all(),
+      );
+      let last24 = 0;
+      let last7 = 0;
+      const byDay = new Map<string, number>();
+      const byClient = new Map<string, number>();
+      const byModel = new Map<string, number>();
+      const byVersion = new Map<string, number>();
+      const bySection = new Map<string, number>();
+      const bump = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1);
+      for (const row of callRows) {
+        const ts = String(row.ts);
+        if (ts >= dayAgo) last24++;
+        if (ts >= weekAgo) last7++;
+        bump(byDay, ts.slice(0, 10));
+        bump(byClient, text(row.client) ?? "(unknown)");
+        bump(byModel, text(row.model) ?? "(unset)");
+        bump(byVersion, text(row.version) ?? "(unknown)");
+        for (const sec of String(row.sections)
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)) {
+          bump(bySection, sec);
+        }
+      }
+      const recentDays = [...byDay.entries()]
+        .sort((a, b) => b[0].localeCompare(a[0]))
+        .slice(0, 7)
+        .reverse()
+        .map(([name, count]) => ({ name, count }));
+
+      const taskCols = this.#tableColumns(db, "tasks");
+      const allTasks =
+        taskCols.size === 0
+          ? []
+          : query(
+              db,
+              `SELECT id, project, key, title, ${taskCols.has("kind") ? "kind" : "'work' AS kind"}, updated, ended, took_s FROM tasks ORDER BY ended DESC, id DESC`,
+              (s) => s.all(),
+            );
+      let finished = 0;
+      let open = 0;
+      let staleOpen = 0;
+      let workCount = 0;
+      let milestoneCount = 0;
+      const byProject = new Map<string, number>();
+      const finishedWork: FinishedRow[] = [];
+      for (const row of allTasks) {
+        const proj = text(row.project) ?? "(no project)";
+        const kind = normalizeKind(text(row.kind));
+        bump(byProject, proj);
+        if (kind === "milestone") milestoneCount++;
+        else workCount++;
+        const ended = text(row.ended);
+        if (ended) {
+          finished++;
+          if (kind === "work") {
+            finishedWork.push({
+              project: text(row.project),
+              key: String(row.key),
+              task: String(row.title),
+              kind: "work",
+              ended,
+              took_s: Number(row.took_s ?? 0),
+            });
+          }
+        } else {
+          open++;
+          if (String(row.updated) < staleCutoff) staleOpen++;
+        }
+      }
+      const workGroups = groupRuns(finishedWork);
+      const repeated = [...workGroups.values()]
+        .filter((runs) => runs.length >= 2)
+        .map((runs) => statOf(runs))
+        .sort((a, b) => b.runs - a.runs || b.last.localeCompare(a.last));
+
+      return {
+        path: this.path,
+        exists: true,
+        schema_version: schemaVersion,
+        calls: {
+          retained: callRows.length,
+          sequence_high_water: callsSeq,
+          keep: limits.historyKeep,
+          last_24h: last24,
+          last_7d: last7,
+          earliest: callRows.length ? String(callRows[0]!.ts) : undefined,
+          latest: callRows.length ? String(callRows[callRows.length - 1]!.ts) : undefined,
+          by_day: recentDays,
+          by_client: sortCounts(byClient),
+          by_model: sortCounts(byModel),
+          by_version: sortCounts(byVersion),
+          by_section: sortCounts(bySection),
+        },
+        tasks: {
+          total: allTasks.length,
+          sequence_high_water: tasksSeq,
+          finished,
+          keep: limits.walltimeKeep,
+          open,
+          stale_open: staleOpen,
+          work: workCount,
+          milestones: milestoneCount,
+          distinct_work_keys: workGroups.size,
+          repeated_work_keys: repeated.length,
+          by_project: sortCounts(byProject),
+          top_repeated: repeated.slice(0, 10),
+        },
+      };
+    } finally {
+      db.close();
+    }
   }
 
   // ---------------------------------------------------------------- remotes

@@ -33,7 +33,8 @@ history: 3 calls in the last 24h
 
 walltime: construkt - 9 tasks clocked by agents, times are rough
   now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
-  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)`;
+  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)
+  more: call walltime to browse all 9 tasks`;
 
 const ZONE = "America/New_York";
 
@@ -160,7 +161,7 @@ test("walltime states", () => {
   const stat = { project: "demo", task: "deploy", runs: 4, median_s: 540, min_s: 300, max_s: 900 };
   expect(wall({ tasks: 3, finished: DEMO_RUN, same: { ...stat, last: DEMO_RUN.ended } })).toBe(
     "walltime: demo - 3 tasks clocked by agents, times are rough\n" +
-      "  done: deploy - took 10m, started 2026-11-28 09:00 EST (median 9m of 4 runs)",
+      "  done: deploy - took 10m, started 2026-11-28 09:00 EST (median 9m of 4 runs)\n  more: call walltime to browse all 3 tasks",
   );
   // The first run of a task has nothing to compare with.
   expect(
@@ -172,7 +173,7 @@ test("walltime states", () => {
   // Named at its start: what it took before, from beyond the rows shown.
   expect(wall({ tasks: 5, same: { ...stat, runs: 31, last: DEMO_RUN.ended } })).toBe(
     "walltime: demo - 5 tasks clocked by agents, times are rough\n" +
-      "  same: deploy - median 9m of the last 20 of 31 runs (5m to 15m), last done 2026-11-28 09:10 EST",
+      "  same: deploy - median 9m of the last 20 of 31 runs (5m to 15m), last done 2026-11-28 09:10 EST\n  more: call walltime to browse all 5 tasks",
   );
   // Rows from other projects say which.
   expect(wall({ tasks: 2, recent: [{ ...DEMO_RUN, project: "kiln" }] })).toContain(
@@ -272,9 +273,9 @@ test("detail puts each disk on its own line, with free space where it was measur
       "  notes: Desktop.",
     ].join("\n"),
   );
-  // The short form is unchanged by the new field.
+  // Free space is also visible in the short form.
   expect(renderText(snap({ env: box }))).toContain(
-    "  disk: C: 930 GB - 61% used (NVMe SSD) | D: 1.8 TB - 82% used",
+    "  disk: C: 930 GB, 362 GB free - 61% used (NVMe SSD) | D: 1.8 TB - 82% used",
   );
 });
 
@@ -302,7 +303,7 @@ test("unconfigured snapshot says setup is available", () => {
   const text = renderText(
     snap({ env: env({ name: "box" }), user: { name: "", notes: "" }, configured: false }),
   );
-  expect(text.endsWith("config_set writes what they approve")).toBe(true);
+  expect(text.endsWith("config_set (CLI: construkt config set) saves approved changes")).toBe(true);
   expect(text).toContain("setup: not configured yet");
   expect(text).not.toContain("user:");
 });

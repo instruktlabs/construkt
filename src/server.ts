@@ -14,7 +14,8 @@ import { type Caller, callerFromEnv, callerFromMeta, mergeCaller, sanitizeId } f
 import { applyChanges, ConfigError, describe, load as loadConfig } from "./config.ts";
 import { discover, type Sources } from "./discover.ts";
 import { Store } from "./history.ts";
-import { type Detector, probeReport, SshProber } from "./remotes.ts";
+import { type Detector, SshProber } from "./remotes.ts";
+import orientSkill from "./skills/construkt-orient/SKILL.md" with { type: "text" };
 import setupSkill from "./skills/construkt-setup/SKILL.md" with { type: "text" };
 import {
   type CallLog,
@@ -29,38 +30,37 @@ import { VERSION } from "./version.ts";
 
 export const NAME = "construkt";
 export const SKILL = "construkt-setup";
+export const TRIGGER_SKILL = "construkt-orient";
 
 // Kept self-contained and well under 512 characters, the tightest limit any
 // harness is reported to apply to server instructions.
 export const INSTRUCTIONS =
   "construkt tells you where you are running. Call orient at the start of a session " +
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
-  "is not configured, offer to set it up: discover finds the user's other machines and " +
-  "storage, and config_set writes what they approve. When longer work starts and when it " +
-  "is done, pass its name as task to orient, so later sessions know how long it took.";
+  "is not configured, offer to set it up with discover and config_set. Clock longer " +
+  "work by passing task to orient (state start, then done): use short reusable names " +
+  "for repeatable workflows (default kind work) and kind milestone for one-off tasks.";
 
 export const ORIENT_DESCRIPTION =
-  "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks), " +
-  "its current load, other machines and storage you can reach, who you are working for, and the " +
-  "current date, local time, and timezone. Call once at the start of a session, before heavy " +
-  "compute or anything date-sensitive, and again after a long gap. Before and after a task or " +
-  "workflow, such as a build or test run, pass task (with state start, then done) to clock its " +
-  "wall time; the walltime section shows when yours started and what earlier ones in this " +
-  "project took.";
+  "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks with " +
+  "free space), its live load, reachable SSH hosts and cloud storage, who you work for, local " +
+  "date/time/timezone, and active or past task wall times (including fresh tasks in other " +
+  "sessions). Pass sections to narrow output; requesting storage without env includes local " +
+  "disks. Pass task with state start then done (or drop) to clock work: default kind work " +
+  "tracks repeatable command medians, and kind milestone logs one-off turn/session summaries.";
 
 export const WALLTIME_DESCRIPTION =
-  "Look up how long tasks took on this machine, as clocked by agents that passed task to " +
-  "orient when the work started and when it was done. With no arguments it lists each " +
-  "clocked task in the current project with its median time; task narrows it to names " +
-  "containing that text and lists every run. Times are rough: they run from one orient call " +
-  "to the next.";
+  "Look up how long tasks took on this machine, as clocked by agents via orient. With no " +
+  "arguments it lists work medians and milestone durations in the current project; task narrows to " +
+  "names containing that text and lists each run; kind filters repeatable work vs one-off " +
+  "milestones. Times are rough: they run from one orient call to the next.";
 
 const DISCOVER_DESCRIPTION =
-  "Find what could be added to the construkt config. With no arguments it lists the " +
-  "user's other machines (from their ssh config and Tailscale) and cloud storage (from " +
-  "rclone), reading local files only and contacting nothing. Pass hosts, storage or both " +
-  "to test those in one go: it reports what each one is and the single config_set change " +
-  "that adds everything that answered. It never writes anything.";
+  "Find or test hosts and cloud storage to add to the construkt config. With no arguments it " +
+  "lists the user's other machines (from ssh config and Tailscale) and cloud storage (from " +
+  "rclone), reading local files only. Pass hosts (one or more ssh aliases, hostnames or " +
+  "user@host), storage, or both to probe them read-only and get the single config_set change " +
+  "that adds everything that answered. Never writes anything.";
 
 const CONFIG_GET_DESCRIPTION =
   "Show the construkt config: the file path, whether it is locked, the keys config_set " +
@@ -71,11 +71,6 @@ const CONFIG_SET_DESCRIPTION =
   "Change the construkt config. Takes dotted keys and values, validates all of them, and " +
   "writes the file only if every change is valid. Show the user the exact changes and get " +
   "their agreement first: later agents read this file as coming from them.";
-
-const PROBE_HOST_DESCRIPTION =
-  "Test whether another machine is reachable over ssh before adding it as a remote. " +
-  "Reports its OS, CPU, memory and load, and the exact config_set change that adds it. " +
-  "Uses the user's existing ssh keys; it never prompts and never changes anything.";
 
 export const ORIENT_PROMPT =
   "Call the construkt orient tool, then tell me briefly where this session is running: " +
@@ -88,6 +83,10 @@ const CLIENT_INFO_KEY = "io.modelcontextprotocol/clientInfo";
 
 export function skillText(): string {
   return setupSkill.replace(/\r\n/g, "\n");
+}
+
+export function triggerSkillText(): string {
+  return orientSkill.replace(/\r\n/g, "\n");
 }
 
 const text = (body: string) => ({ content: [{ type: "text" as const, text: body }] });
@@ -151,7 +150,13 @@ export function callerInfo(
   let pending: (Caller & { cwd?: string }) | undefined;
   if (options.store instanceof Store) {
     try {
-      pending = options.store.takePendingContext(options.now ?? new Date(), hintClient);
+      const session = protoMeta.session ?? options.defaults?.session;
+      pending = options.store.takePendingContext(
+        options.now ?? new Date(),
+        hintClient,
+        10,
+        session,
+      );
     } catch {
       pending = undefined;
     }
@@ -218,7 +223,7 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .optional()
           .describe(
             "Limit the output to these sections: time, env, remotes, storage, user, history, " +
-              "walltime. Omit for all of them.",
+              "walltime. Omit for all. Requesting storage without env includes local disks.",
           ),
         format: z
           .enum(["text", "json"])
@@ -244,10 +249,16 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .string()
           .optional()
           .describe(
-            "A short, general name for the task or workflow you are starting, checking on or " +
-              'finishing, such as "test suite" or "release build". Use the same name for the ' +
-              "same kind of work, so its runs can be compared. Adds the walltime section, with " +
-              "what earlier runs of this task took.",
+            "A short name for the task or workflow you are starting, checking on or finishing. " +
+              'For repeatable work (default kind "work"), reuse short general names like ' +
+              '"test suite" or "release build" (check the known: line). Adds the walltime section.',
+          ),
+        kind: z
+          .enum(["work", "milestone"])
+          .optional()
+          .describe(
+            '"work" (default) for repeatable commands/workflows grouped into medians, or ' +
+              '"milestone" for one-off session/turn summaries kept separate from medians.',
           ),
         state: z
           .enum(["start", "done", "drop"])
@@ -260,7 +271,10 @@ export function buildServer(parts: ServerParts = {}): McpServer {
         note: z
           .string()
           .optional()
-          .describe("One line on where the task stands, kept with it for your later check-ins."),
+          .describe(
+            "One line (up to 240 chars) on where the task stands or why it was dropped. " +
+              "Keep personal details and secrets out.",
+          ),
         project: z
           .string()
           .optional()
@@ -269,10 +283,10 @@ export function buildServer(parts: ServerParts = {}): McpServer {
               "default; the walltime section names it. Pass this only if it is wrong.",
           ),
       }),
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: false },
       _meta: ALWAYS_LOAD,
     },
-    async ({ sections, format, fresh, detail, task, state, note, project }, ctx) => {
+    async ({ sections, format, fresh, detail, task, kind, state, note, project }, ctx) => {
       const caller = callerInfo(mcp, ctx, { store, defaults: parts.caller });
       return text(
         await orient(sections, format, {
@@ -286,6 +300,7 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           fresh,
           detail,
           task,
+          kind,
           state,
           note,
           project,
@@ -306,7 +321,7 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .array(z.string())
           .optional()
           .describe(
-            "ssh aliases or hostnames to test, as listed by a call with no arguments. " +
+            "One or more ssh aliases, hostnames or user@host destinations to test read-only. " +
               "Leave out any machine that is not the user's own.",
           ),
         storage: z
@@ -372,20 +387,6 @@ export function buildServer(parts: ServerParts = {}): McpServer {
   );
 
   mcp.registerTool(
-    "probe_host",
-    {
-      title: "Probe a host",
-      description: PROBE_HOST_DESCRIPTION,
-      inputSchema: z.object({
-        host: z.string().describe("ssh alias, hostname, Tailscale name or user@host to test."),
-        via: z.enum(["ssh"]).default("ssh").describe('How to reach it. Only "ssh" is supported.'),
-      }),
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
-    async ({ host, via }) => text(await probeReport(host, { via, prober })),
-  );
-
-  mcp.registerTool(
     "walltime",
     {
       title: "Look up task wall times",
@@ -401,6 +402,12 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .string()
           .optional()
           .describe('A project name, or "all". Default: the repository you are in.'),
+        kind: z
+          .enum(["work", "milestone", "all"])
+          .default("all")
+          .describe(
+            'Filter by kind: "work" (repeatable medians), "milestone", or "all" (default).',
+          ),
         limit: z
           .number()
           .int()
@@ -411,8 +418,12 @@ export function buildServer(parts: ServerParts = {}): McpServer {
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ task, project, limit }) =>
-      text(walltimeLookup(store, loadConfig(), { task, project, limit })),
+    async ({ task, project, kind, limit }, ctx) => {
+      const caller = callerInfo(mcp, ctx, { store, defaults: parts.caller });
+      return text(
+        walltimeLookup(store, loadConfig(), { task, project, kind, limit, cwd: caller.cwd }),
+      );
+    },
   );
 
   mcp.registerPrompt(

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  addHookGroup,
   addSessionHook,
   HARNESSES,
   InstallError,
@@ -350,7 +351,7 @@ describe("harnesses", () => {
       "bunx @instruktlabs/construkt orient --client claude-code-hook --hook-stdin",
     );
     const preHook = settings.hooks.PreToolUse[0];
-    expect(preHook.matcher).toBe("mcp__construkt__orient");
+    expect(preHook.matcher).toBe("mcp__construkt__(orient|walltime)");
     expect(preHook.hooks[0].command).toBe("bunx @instruktlabs/construkt hook --client claude-code");
     expect(existsSync(join(cwd, ".claude", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
   });
@@ -363,7 +364,7 @@ describe("harnesses", () => {
     expect(codexHooks.SessionStart[0].hooks[0].command).toBe(
       "bunx @instruktlabs/construkt orient --client codex-hook --hook-stdin",
     );
-    expect(codexHooks.PreToolUse[0].matcher).toBe("mcp__construkt__orient");
+    expect(codexHooks.PreToolUse[0].matcher).toBe("mcp__construkt__(orient|walltime)");
     expect(codexHooks.PreToolUse[0].hooks[0]).toMatchObject({
       command: "bunx @instruktlabs/construkt hook --client codex",
       timeout: 5,
@@ -397,7 +398,7 @@ describe("harnesses", () => {
       skill: false,
     });
     const geminiSettings = read(join(cwd, ".gemini", "settings.json"));
-    expect(geminiSettings.hooks.BeforeTool[0].matcher).toBe("mcp_construkt_orient");
+    expect(geminiSettings.hooks.BeforeTool[0].matcher).toBe("mcp_construkt_(orient|walltime)");
     // Gemini CLI takes the timeout in milliseconds.
     expect(geminiSettings.hooks.BeforeTool[0].hooks[0]).toMatchObject({
       command: "bunx @instruktlabs/construkt hook --client gemini",
@@ -466,9 +467,11 @@ describe("harnesses", () => {
       ["mcp", "add", "construkt", "--", "bunx", "@instruktlabs/construkt", "serve"],
       ["mcp", "add", "construkt", "--yes", "--", "bunx", "@instruktlabs/construkt", "serve"],
     ]);
-    // Both list skills from the shared folder; neither gets a copy of its own.
+    // Both share the setup manual. Antigravity also gets its runtime trigger.
     expect(existsSync(join(home, ".agents", "skills", "construkt-setup", "SKILL.md"))).toBe(true);
-    expect(existsSync(join(home, ".gemini"))).toBe(false);
+    expect(
+      existsSync(join(home, ".gemini", "config", "skills", "construkt-orient", "SKILL.md")),
+    ).toBe(true);
   });
 
   test("cline without its cli gets an entry in its settings file", async () => {
@@ -528,4 +531,44 @@ describe("harnesses", () => {
     expect(command).not.toContain("\\");
     expect(command).toContain(bundle.replaceAll("\\", "/"));
   });
+});
+
+test("upgrading the owned matcher preserves unrelated hooks and is idempotent", () => {
+  const path = join(tmp, "hooks.json");
+  const command = "bunx @instruktlabs/construkt hook --client codex";
+  const old = "mcp__construkt__orient";
+  const matcher = "mcp__construkt__(orient|walltime)";
+  writeFileSync(
+    path,
+    JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: old, hooks: [{ command }, { command: "custom audit" }] }] },
+    }),
+  );
+  for (let i = 0; i < 2; i++) addHookGroup(path, ["hooks", "PreToolUse"], matcher, command, "hook");
+  expect(
+    read(path).hooks.PreToolUse.map((g: { matcher: string; hooks: { command: string }[] }) => [
+      g.matcher,
+      g.hooks.map((h) => h.command),
+    ]),
+  ).toEqual([
+    [old, ["custom audit"]],
+    [matcher, [command]],
+  ]);
+});
+test("runtime skill installs only in the lazy harness's own skills directory", async () => {
+  const opts = { home, cwd, runner: fakeCli().runner, which: () => undefined };
+  for (const [harness, scope, dest] of [
+    ["antigravity", "user", join(home, ".gemini", "config", "skills")],
+    ["opencode", "project", join(cwd, ".opencode", "skills")],
+    ["opencode", "user", join(home, ".config", "opencode", "skills")],
+  ] as const) {
+    const trigger = join(dest, "construkt-orient", "SKILL.md");
+    await install(harness, { ...opts, scope, dryRun: true });
+    expect(existsSync(trigger)).toBe(false);
+    await install(harness, { ...opts, scope, skill: false });
+    expect(existsSync(trigger)).toBe(false);
+    await install(harness, { ...opts, scope });
+    expect(readFileSync(trigger, "utf8")).toContain("name: construkt-orient");
+  }
+  expect(existsSync(join(home, ".agents", "skills", "construkt-orient"))).toBe(false);
 });

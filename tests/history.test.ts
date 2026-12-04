@@ -1,5 +1,6 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -147,6 +148,12 @@ for (let n = 0; n < 40; n++) {
 
 test("several harness processes can share one state file", async () => {
   const path = join(dir, "shared.db");
+  const legacy = new Database(path);
+  legacy.exec(
+    "CREATE TABLE calls(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, sections TEXT, format TEXT, client TEXT)",
+  );
+  legacy.exec("INSERT INTO calls(ts,sections,format) VALUES ('2000-01-01','time','text')");
+  legacy.close();
   const writers = [0, 1, 2].map((n) =>
     Bun.spawn([process.execPath, "-e", WRITER, path, `harness-${n}`], {
       stdout: "ignore",
@@ -158,6 +165,10 @@ test("several harness processes can share one state file", async () => {
   expect(codes, errors.join("\n")).toEqual([0, 0, 0]);
   const history = new Store(path).recent(new Date(), 20);
   expect(history.count_24h).toBe(120);
+  expect(readdirSync(dir).filter((n) => n.endsWith(".bak"))).toEqual(["shared.db.v0.bak"]);
+  const backup = new Database(`${path}.v0.bak`, { readonly: true });
+  expect(backup.query("SELECT count(*) AS n FROM calls").get()).toEqual({ n: 1 });
+  backup.close();
 }, 120_000);
 
 // --------------------------------------------------------------------- tasks
@@ -478,4 +489,101 @@ test("pending hook context matches by harness family, expires, and is claimed on
   // Stale tickets (>10 s) are ignored.
   store.recordPendingContext(NOW, { client: "cursor", session: "old_sess" });
   expect(store.takePendingContext(at(15 * SECOND), "Cursor")).toBeUndefined();
+});
+
+test("failed migration rolls back DDL; retry keeps the old snapshot and future schemas block pruning", () => {
+  const path = join(dir, "legacy.db");
+  const db = new Database(path);
+  db.exec(
+    "CREATE TABLE calls(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, sections TEXT, format TEXT, client TEXT)",
+  );
+  db.exec("INSERT INTO calls(ts,sections,format) VALUES ('2000-01-01','time','text')");
+  // A legacy object of the wrong type makes ALTER TABLE fail after the calls columns were added.
+  db.exec("CREATE VIEW tasks AS SELECT id FROM calls");
+  const store = new Store(path);
+  expect(() => store.recordCall(NOW, [], "text", "test", 2)).toThrow();
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+  expect(
+    db.query("SELECT name FROM pragma_table_info('calls') WHERE name='version'").get(),
+  ).toBeNull();
+  expect(existsSync(`${path}.v0.bak`)).toBe(true);
+  db.exec("DROP VIEW tasks");
+  store.recordCall(NOW, [], "text", "test", 2);
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  db.exec("PRAGMA user_version=3");
+  expect(() => store.recordCall(NOW, [], "text", "test", 0)).toThrow(/newer/);
+  expect(store.stats(NOW, { historyKeep: 0, walltimeKeep: 0 }).calls.retained).toBe(2);
+  db.close();
+});
+
+test("kind belongs to a run and only prior work forms its outlier baseline", async () => {
+  const store = new Store(join(dir, "runs.db"));
+  const task = { task: "build", project: "demo" };
+  for (const [start, seconds] of [
+    [0, 60],
+    [100, 120],
+    [300, 271],
+  ] as const) {
+    store.logTask(at(start * SECOND), ME, { ...task, state: "start" }, 100);
+    const done = store.logTask(at((start + seconds) * SECOND), ME, { ...task, state: "done" }, 100);
+    expect(done.run?.prior_median_s).toBe(seconds === 271 ? 90 : undefined);
+  }
+  store.logTask(at(HOUR), ME, { ...task, state: "start", kind: "milestone" }, 100);
+  for (const state of ["done", "drop", undefined] as const) {
+    expect(store.logTask(at(HOUR + SECOND), ME, { ...task, state, kind: "work" }, 100).action).toBe(
+      "conflict",
+    );
+  }
+  store.logTask(at(HOUR + MINUTE), ME, { ...task, state: "done", note: "handoff" }, 100);
+  const milestone = store.taskReport("demo", "build", 5, "milestone").tasks[0];
+  expect(milestone).toMatchObject({ last_took_s: 60, note: "handoff", kind: "milestone" });
+  expect(milestone).not.toHaveProperty("median_s");
+  const wall = store.walltime(at(2 * HOUR), ME, "demo", 0);
+  expect(wall.known?.[0]).toMatchObject({ runs: 3, median_s: 120 });
+  const out = await orient(["walltime"], "text", {
+    cfg: cfg({ walltime_show: 0 }),
+    store,
+    now: at(2 * HOUR),
+    project: "demo",
+  });
+  expect(out).toContain("call walltime");
+});
+
+test("open and elsewhere summaries use update age, caps and distinct time boundaries", () => {
+  const store = new Store(join(dir, "ages.db"));
+  for (let i = 0; i < 7; i++)
+    store.logTask(at(-DAY), ME, { task: `own ${i}`, state: "start" }, 100);
+  store.logTask(at(-DAY - SECOND), ME, { task: "stale", state: "start" }, 100);
+  store.logTask(at(-6 * HOUR), OTHER, { task: "boundary", state: "start" }, 100);
+  for (let i = 0; i < 4; i++)
+    store.logTask(at(-5 * HOUR), OTHER, { task: `other ${i}`, state: "start" }, 100);
+  store.logTask(at(-MINUTE), OTHER, { task: "other 0" }, 100);
+  const wall = store.walltime(NOW, ME, undefined, 1);
+  expect(wall.open).toHaveLength(5);
+  expect(wall).toMatchObject({ open_more: 2, stale_open: 1, elsewhere_more: 1 });
+  expect(wall.elsewhere?.[0]).toMatchObject({ task: "other 0", updated_age_s: 60, age_s: 18000 });
+});
+
+test("overlapping hook tickets are claimed by matching session or left untouched", () => {
+  const store = new Store(join(dir, "hooks.db"));
+  for (const session of ["a", "b"])
+    store.recordPendingContext(NOW, { client: "codex", session, cwd: session });
+  expect(store.takePendingContext(NOW, "codex")).toBeUndefined();
+  expect(store.takePendingContext(NOW, "codex", 10, "a")?.cwd).toBe("a");
+  expect(store.takePendingContext(NOW, "codex", 10, "b")?.cwd).toBe("b");
+});
+
+test("a truncated drop note fits the limit and drop is visible", async () => {
+  const store = new Store(join(dir, "drop.db"));
+  const args = { cfg: cfg(), store, project: "demo", task: "checkpoint", now: NOW };
+  await orient(["walltime"], "text", { ...args, state: "start", kind: "milestone" });
+  const text = await orient(["walltime"], "text", {
+    ...args,
+    state: "drop",
+    note: "sample ".repeat(42),
+  });
+  expect(text).toContain("dropped: checkpoint [milestone]");
+  expect(text).toContain("sample...");
+  expect(text).toContain("note shortened to 240");
+  expect(store.taskReport("demo", undefined, 5).total_runs).toBe(0);
 });

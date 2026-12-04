@@ -91,20 +91,20 @@ function detect(start: string): string | undefined {
   }
 }
 
-/** The project of `dir`, remembered per directory for the life of the process. */
+/** The project of `dir`, remembered per directory once a repository is found. */
 export function projectOf(dir: string | undefined): string | undefined {
   if (!dir) return undefined;
   const key = resolve(dir);
-  if (!known.has(key)) {
-    let name: string | undefined;
-    try {
-      name = detect(key);
-    } catch {
-      name = undefined;
-    }
-    known.set(key, name);
+  if (known.has(key)) return known.get(key);
+  let name: string | undefined;
+  try {
+    name = detect(key);
+  } catch {
+    name = undefined;
   }
-  return known.get(key);
+  // Never cache `undefined` forever: a session may run `git init` after the server starts.
+  if (name !== undefined) known.set(key, name);
+  return name;
 }
 
 /** The project a call is filed under: the one it names, else the repository it runs in. */

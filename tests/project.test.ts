@@ -78,3 +78,9 @@ test("outside any repository there is no project, and a named one wins", () => {
   expect(cleanProject("a\u0000b\nc")).toBe("abc");
   expect(cleanProject(42)).toBeUndefined();
 });
+
+test("an existing process detects a newly initialized repository", () => {
+  expect(projectOf(dir)).toBeUndefined();
+  write(join(dir, ".git", "config"), ORIGIN("https://example.org/group/new-repo.git"));
+  expect(projectOf(dir)).toBe("new-repo");
+});

@@ -9,7 +9,10 @@ import type {
   ProcessLimits,
   Remote,
   Snapshot,
+  StatsCount,
+  StatsReport,
   Storage,
+  TaskKind,
   TaskRun,
   TaskStat,
   User,
@@ -19,10 +22,11 @@ import type {
 import { toPlain } from "./model.ts";
 import { placeText } from "./place.ts";
 import { formatStamp } from "./timeinfo.ts";
+import { groupId, taskKey } from "./walltime.ts";
 
 export const SETUP_LINE =
   "setup: not configured yet - discover finds this user's other machines and storage, " +
-  "and config_set writes what they approve";
+  "and config_set (CLI: construkt config set) saves approved changes";
 
 /** In a machine made for one session, setting up here would be lost; say how to keep it. */
 export const EPHEMERAL_SETUP_LINE =
@@ -94,6 +98,13 @@ function gpuBrief(gpu: Gpu): string {
   const line = gpuLine(gpu);
   const at = line.indexOf(" - ");
   return at < 0 ? line : `${line.slice(0, at)} (${line.slice(at + 3)})`;
+}
+
+/** One disk inside a compact local line: 'C: 930 GB, 251 GB free - 73% used (NVMe SSD)'. */
+function diskCompact(disk: Disk): string {
+  const free = known(disk.free_gb) ? `, ${fmtSize(disk.free_gb)} free` : "";
+  const kind = disk.kind ? ` (${disk.kind})` : "";
+  return `${disk.mount} ${fmtSize(disk.total_gb)}${free} - ${disk.used_pct}% used${kind}`;
 }
 
 /** One disk inside a one-line host summary: '/ 473 GB, 72% used'. */
@@ -178,12 +189,7 @@ function envBlock(env: Env, detail = false): string[] {
   if (detail) {
     lines.push(...disksDetail(env.disks, "  "));
   } else if (env.disks.length > 0) {
-    const parts = env.disks.map(
-      (disk) =>
-        `${disk.mount} ${fmtSize(disk.total_gb)} - ${disk.used_pct}% used` +
-        (disk.kind ? ` (${disk.kind})` : ""),
-    );
-    lines.push(`  disk: ${parts.join(" | ")}`);
+    lines.push(`  disk: ${env.disks.map(diskCompact).join(" | ")}`);
   }
   if (known(env.uptime_s)) lines.push(`  uptime: ${fmtDuration(env.uptime_s)}`);
   lines.push(...notes(env.notes));
@@ -232,7 +238,7 @@ function remoteDetail(remote: Remote, zone: string): string[] {
   return [...lines, ...notes(remote.notes, "    ")];
 }
 
-/** The one-line summary of a host, as probe_host shows it. */
+/** The one-line summary of a host, as `construkt probe` and `discover` show it. */
 export function remoteLine(remote: Remote, zone = "auto"): string {
   return remoteBlock(remote, zone)[0]!.trim();
 }
@@ -289,9 +295,27 @@ function storageDetail(storage: Storage, zone: string): string[] {
   return [head, `    size: ${size}`, ...notes(storage.notes, "    ")];
 }
 
-function storagesBlock(storage: Storage[], zone: string, detail = false): string[] {
+function storagesBlock(
+  storage: Storage[] | undefined,
+  localDisks: Disk[] | undefined,
+  zone: string,
+  detail = false,
+): string[] {
   const block = detail ? storageDetail : storageBlock;
-  return ["storage:", ...storage.flatMap((item) => block(item, zone))];
+  const lines = ["storage:"];
+  if (localDisks && localDisks.length > 0) {
+    if (detail) {
+      lines.push("  local:", ...localDisks.map((disk) => `    ${diskDetail(disk)}`));
+    } else {
+      lines.push(`  local: ${localDisks.map(diskCompact).join(" | ")}`);
+    }
+  }
+  if (storage && storage.length > 0) {
+    lines.push(...storage.flatMap((item) => block(item, zone)));
+  } else if (localDisks && localDisks.length > 0) {
+    lines.push("  cloud: none configured (discover checks rclone remotes)");
+  }
+  return lines;
 }
 
 function userBlock(user: User): string[] {
@@ -326,6 +350,15 @@ function taskName(run: { project?: string; task: string }, scope: string | undef
   return `${run.project}/${run.task}`;
 }
 
+/** Add '[milestone]' for one-off milestone entries; repeatable 'work' stays bare. */
+function taskLabel(
+  run: { project?: string; task: string; kind?: TaskKind },
+  scope: string | undefined,
+): string {
+  const base = taskName(run, scope);
+  return run.kind === "milestone" ? `${base} [milestone]` : base;
+}
+
 /** '4 runs', or 'the last 20 of 31 runs' where the median covers fewer than were kept. */
 function runsText(runs: number): string {
   if (runs === 1) return "1 run";
@@ -349,48 +382,109 @@ function scopeName(project: string | undefined): string {
 function walltimeBlock(wall: Walltime, zone: string): string[] {
   const scope = wall.project;
   if (wall.note) return [`walltime: ${wall.note}`];
+  const hasActivity =
+    wall.open.length > 0 ||
+    Boolean(wall.finished) ||
+    Boolean(wall.dropped) ||
+    Boolean(wall.stale_open) ||
+    Boolean(wall.elsewhere?.length);
   let head: string;
   if (wall.tasks > 0) {
     head = `walltime: ${scopeName(scope)} - ${count(wall.tasks, "task")} clocked by agents, times are rough`;
-  } else if (wall.open.length > 0 || wall.finished) {
+  } else if (hasActivity) {
     head = `walltime: ${scopeName(scope)} - nothing clocked before`;
   } else {
     head = `walltime: ${scopeName(scope)} - nothing clocked yet; ${WALLTIME_HINT}`;
   }
   const lines = [head];
   for (const run of wall.open) {
-    let line = `  now: ${taskName(run, scope)} - started ${formatStamp(run.started, zone)}`;
+    let line = `  now: ${taskLabel(run, scope)} - started ${formatStamp(run.started, zone)}`;
     if (known(run.age_s)) line += ` (${fmtDuration(run.age_s)} ago)`;
+    if (run.note) line += ` - ${run.note}`;
+    lines.push(line);
+  }
+  if (wall.open_more && wall.open_more > 0) {
+    lines.push(`  and ${wall.open_more} more open`);
+  }
+  if (wall.stale_open && wall.stale_open > 0) {
+    lines.push(
+      `  stale: ${count(wall.stale_open, "open task")} untouched >24h (pass state done or drop to clear)`,
+    );
+  }
+  if (wall.elsewhere && wall.elsewhere.length > 0) {
+    const items = wall.elsewhere.map((run) => {
+      const meta = [
+        run.client,
+        known(run.updated_age_s) ? `updated ${fmtDuration(run.updated_age_s)} ago` : undefined,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return meta ? `${taskLabel(run, scope)} (${meta})` : taskLabel(run, scope);
+    });
+    const extra = wall.elsewhere_more ? ` (+${wall.elsewhere_more} more)` : "";
+    lines.push(`  elsewhere: ${items.join("; ")}${extra}`);
+  }
+  if (wall.dropped) {
+    const run = wall.dropped;
+    let line = `  dropped: ${taskLabel(run, scope)}`;
+    if (known(run.age_s)) line += ` (was open ${fmtDuration(run.age_s)})`;
     if (run.note) line += ` - ${run.note}`;
     lines.push(line);
   }
   if (wall.finished) {
     const run = wall.finished;
     let line =
-      `  done: ${taskName(run, scope)} - took ${fmtDuration(run.took_s ?? 0)}, ` +
+      `  done: ${taskLabel(run, scope)} - took ${fmtDuration(run.took_s ?? 0)}, ` +
       `started ${formatStamp(run.started, zone)}`;
-    if (wall.same && wall.same.runs > 1) line += ` (${statText(wall.same, false)})`;
+    if (run.kind !== "milestone" && wall.same && wall.same.runs > 1) {
+      line += ` (${statText(wall.same, false)})`;
+      if (known(run.prior_median_s)) {
+        line += `, >3x prior median (${fmtDuration(run.prior_median_s)})`;
+      }
+    }
+    if (run.kind === "milestone" && run.note) line += ` - ${run.note}`;
     lines.push(line);
   }
   for (const run of wall.recent) {
-    let line = `  past: ${taskName(run, scope)} - ${fmtDuration(run.took_s ?? 0)}`;
+    let line = `  past: ${taskLabel(run, scope)} - ${fmtDuration(run.took_s ?? 0)}`;
     if (run.ended) line += `, done ${formatStamp(run.ended, zone)}`;
-    if (known(run.runs) && known(run.median_s)) {
+    if (run.kind !== "milestone" && known(run.runs) && known(run.median_s)) {
       line += ` (median ${fmtDuration(run.median_s)} of ${runsText(run.runs)})`;
+      if (known(run.prior_median_s)) {
+        line += `, >3x prior median (${fmtDuration(run.prior_median_s)})`;
+      }
     }
+    if (run.kind === "milestone" && run.note) line += ` - ${run.note}`;
     lines.push(line);
   }
   if (wall.same && !wall.finished) {
     lines.push(
-      `  same: ${taskName(wall.same, scope)} - ${statText(wall.same)}, ` +
+      `  same: ${taskLabel(wall.same, scope)} - ${statText(wall.same)}, ` +
         `last done ${formatStamp(wall.same.last, zone)}`,
     );
+  }
+  if (wall.known && wall.known.length > 0) {
+    const list = wall.known
+      .map((stat) => `${taskName(stat, scope)} (${fmtDuration(stat.median_s)}, ${stat.runs}x)`)
+      .join(", ");
+    lines.push(`  known: ${list}`);
+  }
+  const shownIds = new Set(
+    [...wall.recent, ...(wall.finished ? [wall.finished] : [])].map((run) =>
+      groupId(run.project, taskKey(run.task), run.kind),
+    ),
+  );
+  if (wall.tasks > shownIds.size) {
+    lines.push(`  more: call walltime to browse all ${count(wall.tasks, "task")}`);
   }
   return lines;
 }
 
 function runLine(run: TaskRun, zone: string): string {
   let line = `    ${formatStamp(run.started, zone)} - ${fmtDuration(run.took_s ?? 0)}`;
+  if (known(run.prior_median_s)) {
+    line += ` (>3x prior median ${fmtDuration(run.prior_median_s)})`;
+  }
   if (run.client) line += ` - ${run.client}`;
   if (run.model) line += ` (${run.model})`;
   if (run.note) line += ` - ${run.note}`;
@@ -400,7 +494,7 @@ function runLine(run: TaskRun, zone: string): string {
 /** The walltime tool's answer: each task with what it took, and its runs when one was named. */
 export function walltimeReport(report: WalltimeReport, zone = "auto"): string {
   const scope = report.project;
-  const where = scope ?? "all projects";
+  const where = `${scope ?? "all projects"}${report.kind && report.kind !== "all" ? ` (${report.kind})` : ""}`;
   const rough = "clocked by agents from one orient call to another, so times are rough";
   const lines: string[] = [];
   if (report.total_tasks === 0) {
@@ -416,8 +510,12 @@ export function walltimeReport(report: WalltimeReport, zone = "auto"): string {
     lines.push(`walltime: ${where} - ${what}, ${rough}`);
   }
   for (const task of report.tasks) {
+    const summary =
+      "last_took_s" in task
+        ? `last took ${fmtDuration(task.last_took_s)}${task.note ? ` - ${task.note}` : ""}`
+        : statText(task);
     lines.push(
-      `  ${taskName(task, scope)} - ${statText(task)}, last done ${formatStamp(task.last, zone)}`,
+      `  ${taskLabel(task, scope)} - ${summary}, last done ${formatStamp(task.last, zone)}`,
     );
     for (const run of task.list ?? []) lines.push(runLine(run, zone));
     const hidden = task.runs - (task.list?.length ?? task.runs);
@@ -433,6 +531,53 @@ export function walltimeReport(report: WalltimeReport, zone = "auto"): string {
   return lines.join("\n");
 }
 
+function fmtCounts(items: StatsCount[], empty = "none"): string {
+  if (items.length === 0) return empty;
+  return items.map((item) => `${item.name} ${item.count}`).join(", ");
+}
+
+/** Plain-text output for `construkt stats`. */
+export function statsText(report: StatsReport, zone = "auto"): string {
+  if (!report.exists) {
+    return `stats: no state file yet (${report.path})`;
+  }
+  const c = report.calls;
+  const t = report.tasks;
+  const callLife =
+    c.sequence_high_water !== undefined ? `, highest call ID ${c.sequence_high_water}` : "";
+  const taskLife =
+    t.sequence_high_water !== undefined ? `, highest task ID ${t.sequence_high_water}` : "";
+  const lines = [
+    `stats - ${report.path} (schema v${report.schema_version})`,
+    "",
+    `calls: ${c.retained} retained${callLife} (keep ${c.keep}) - ${c.last_24h} in 24h, ${c.last_7d} in 7d`,
+  ];
+  if (c.earliest && c.latest) {
+    lines.push(`  window: ${formatStamp(c.earliest, zone)} -> ${formatStamp(c.latest, zone)}`);
+  }
+  if (c.by_day.length > 0) lines.push(`  by day (UTC): ${fmtCounts(c.by_day)}`);
+  lines.push(`  clients: ${fmtCounts(c.by_client)}`);
+  lines.push(`  models: ${fmtCounts(c.by_model)}`);
+  lines.push(`  versions: ${fmtCounts(c.by_version)}`);
+  if (c.by_section.length > 0) lines.push(`  sections: ${fmtCounts(c.by_section)}`);
+
+  const staleText = t.stale_open > 0 ? ` (${t.stale_open} stale >24h)` : "";
+  lines.push(
+    "",
+    `tasks: ${t.total} stored${taskLife} - ${t.finished} done (keep ${t.keep}), ${t.open} open${staleText}`,
+    `  kinds: work ${t.work}, milestone ${t.milestones}`,
+    `  work keys: ${t.distinct_work_keys} distinct, ${t.repeated_work_keys} repeated`,
+  );
+  if (t.by_project.length > 0) lines.push(`  projects: ${fmtCounts(t.by_project)}`);
+  if (t.top_repeated.length > 0) {
+    lines.push("  top repeated work:");
+    for (const stat of t.top_repeated) {
+      lines.push(`    ${taskName(stat, undefined)} - ${statText(stat)}`);
+    }
+  }
+  return lines.join("\n");
+}
+
 // -------------------------------------------------------------------- public
 
 export interface RenderOptions {
@@ -442,16 +587,30 @@ export interface RenderOptions {
 
 export function renderText(snap: Snapshot, options: RenderOptions = {}): string {
   const detail = options.detail === true;
+  const explicit = new Set(snap.explicit ?? []);
   const blocks: string[][] = [];
   if (snap.time) blocks.push(timeBlock(snap));
   if (snap.env) blocks.push(envBlock(snap.env, detail));
   if (snap.remotes && snap.remotes.length > 0) {
     blocks.push(remotesBlock(snap.remotes, snap.tz, detail));
+  } else if (explicit.has("remotes")) {
+    blocks.push(["reachable: none configured (discover checks ssh config and Tailscale)"]);
   }
-  if (snap.storage && snap.storage.length > 0) {
-    blocks.push(storagesBlock(snap.storage, snap.tz, detail));
+  if (
+    (snap.storage && snap.storage.length > 0) ||
+    (snap.local_disks && snap.local_disks.length > 0)
+  ) {
+    blocks.push(storagesBlock(snap.storage, snap.local_disks, snap.tz, detail));
+  } else if (explicit.has("storage")) {
+    blocks.push([
+      "storage: none configured (local disks are in env; discover checks rclone remotes)",
+    ]);
   }
-  if (snap.user && (snap.user.name || snap.user.notes)) blocks.push(userBlock(snap.user));
+  if (snap.user && (snap.user.name || snap.user.notes)) {
+    blocks.push(userBlock(snap.user));
+  } else if (explicit.has("user")) {
+    blocks.push(["user: not configured"]);
+  }
   if (snap.history) blocks.push(historyBlock(snap.history, snap.tz));
   if (snap.walltime) blocks.push(walltimeBlock(snap.walltime, snap.tz));
   const tail = snap.notes.map((note) => `note: ${note}`);

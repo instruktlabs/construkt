@@ -6,7 +6,7 @@
  * agent and ssh config, and fails fast instead of prompting.
  *
  * The server never scans a network. It contacts only hosts from the config file,
- * plus the single host an agent passes to probe_host.
+ * plus any host an agent passes to `discover` or a user passes to `construkt probe`.
  */
 
 import { type Config, OS_KINDS, type RemoteHost, SSH_HOST_RE } from "./config.ts";
@@ -345,7 +345,7 @@ const HINTS: Record<string, (host: string) => string> = {
   "ssh not installed": () => "No ssh client was found on this machine.",
 };
 
-/** Text for the probe_host tool: is this host reachable, and how to add it. */
+/** Text for `construkt probe`: is this host reachable, and how to add it. */
 export async function probeReport(
   rawHost: string,
   options: { via?: string; prober: Detector; timeoutS?: number },

@@ -4,8 +4,11 @@ The [harness matrix](harness-matrix.md) answers one question: can each harness
 reach the tools? Every run there told the agent to call `orient`. A blind trial
 tells the agent nothing about construkt and records what it does.
 
-Status on 2026-11-28: the driver, the prompts and the isolation are in place and
-tested. **No live trial has been run yet**, so there are no results here.
+Status on 2026-12-04: the driver, the prompts and the isolation are in place and
+tested. **No controlled live blind trial has been run yet**, so there are no
+controlled arm results here. For five days of real organic, unprompted usage
+mined across Codex, Claude Code, Antigravity and OpenCode (386 calls), see
+[harness-matrix.md](harness-matrix.md#five-day-field-study-2026-11-30-to-2026-12-04-v020).
 
 ## Tiers
 

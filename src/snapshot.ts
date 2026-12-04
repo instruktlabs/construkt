@@ -7,25 +7,31 @@ import {
   SECTIONS,
   type Section,
   type Snapshot,
+  type StatsReport,
   type Storage,
+  type TaskKind,
   type Walltime,
   type WalltimeReport,
 } from "./model.ts";
 import { hostOf } from "./place.ts";
 import { resolveProject } from "./project.ts";
-import { renderJson, renderText, walltimeReport } from "./render.ts";
+import { renderJson, renderText, statsText, walltimeReport } from "./render.ts";
 import { LocalSystem, type System } from "./system.ts";
 import { nowInfo } from "./timeinfo.ts";
 import {
   NOTE_MAX,
   oneLine,
+  TASK_KIND_FILTERS,
+  TASK_KINDS,
   TASK_MAX,
   TASK_STATES,
   type TaskEvent,
+  type TaskKindFilter,
   type TaskOutcome,
   type TaskOwner,
   type TaskState,
   taskKey,
+  truncateNote,
 } from "./walltime.ts";
 
 /** `fresh` means: ask now, do not answer from what was measured earlier. */
@@ -50,7 +56,7 @@ export interface CallLog {
     format: string,
     client: string | undefined,
     keep: number,
-    meta?: { model?: string; session?: string },
+    meta?: { model?: string; session?: string; version?: string },
   ): void;
   /** The task log; a store without it has no walltime section. */
   logTask?(now: Date, who: TaskOwner, event: TaskEvent, keep: number): TaskOutcome;
@@ -59,20 +65,22 @@ export interface CallLog {
     who: TaskOwner,
     project: string | undefined,
     show: number,
-    focus?: { key: string; skip?: number },
+    focus?: { key: string; kind?: TaskKind; skip?: number },
   ): Walltime;
   taskReport?(
     project: string | undefined,
     match: string | undefined,
     limit: number,
+    kind?: TaskKindFilter,
   ): WalltimeReport;
+  stats?(now: Date, limits: { historyKeep: number; walltimeKeep: number }): StatsReport;
 }
 
 /** What the walltime section is read for: whose open runs, which project, which task. */
 export interface WalltimeQuery {
   who: TaskOwner;
   project?: string;
-  focus?: { key: string; skip?: number };
+  focus?: { key: string; kind?: TaskKind; skip?: number };
   /** Include the section even when `sections` leaves it out: the call named a task. */
   force?: boolean;
 }
@@ -101,6 +109,8 @@ export interface OrientOptions extends SnapshotOptions {
   record?: boolean;
   /** The task or workflow this call starts, checks in on or finishes. */
   task?: string;
+  /** "work" (repeatable command/workflow) or "milestone" (one-off turn/session note). */
+  kind?: string;
   /** One line on where the task stands. */
   note?: string;
   /** start, done or drop; a check-in when left out. */
@@ -119,13 +129,15 @@ const isSection = (name: string): name is Section => (SECTIONS as readonly strin
 export function pickSections(
   requested: Iterable<unknown> | null | undefined,
   cfg: Config,
-): { chosen: Section[]; unknown: string[] } {
+): { chosen: Section[]; unknown: string[]; explicit?: Section[] } {
   const configured = SECTIONS.filter((section) => cfg.sections.includes(section));
   if (requested === undefined || requested === null) return { chosen: configured, unknown: [] };
   const wanted = [...requested].map((item) => String(item).trim().toLowerCase());
   const unknown = wanted.filter((item) => !isSection(item));
-  const chosen = SECTIONS.filter((section) => wanted.includes(section));
-  return { chosen: chosen.length > 0 ? chosen : configured, unknown };
+  const matched = SECTIONS.filter((section) => wanted.includes(section));
+  return matched.length > 0
+    ? { chosen: matched, unknown, explicit: matched }
+    : { chosen: configured, unknown };
 }
 
 function reason(error: unknown): string {
@@ -140,13 +152,14 @@ export async function snapshot(
   options: SnapshotOptions = {},
 ): Promise<Snapshot> {
   const now = options.now ?? new Date();
-  const { chosen, unknown } = pickSections(sections, cfg);
+  const { chosen, unknown, explicit } = pickSections(sections, cfg);
   // Keys are listed in output order, which is also the JSON key order.
   const snap: Snapshot = {
     time: undefined,
     env: undefined,
     remotes: undefined,
     storage: undefined,
+    local_disks: undefined,
     user: undefined,
     history: undefined,
     walltime: undefined,
@@ -154,10 +167,12 @@ export async function snapshot(
     ephemeral: undefined,
     notes: cfg.problems.map((problem) => `config: ${problem}`),
     tz: cfg.timezone,
+    explicit,
   };
   if (unknown.length > 0) {
+    const hint = unknown.includes("machine") ? " (use env for this machine)" : "";
     snap.notes.push(
-      `ignored unknown section(s) ${unknown.join(", ")}; valid: ${SECTIONS.join(", ")}`,
+      `ignored unknown section(s) ${unknown.join(", ")}; valid: ${SECTIONS.join(", ")}${hint}`,
     );
   }
 
@@ -193,7 +208,14 @@ export async function snapshot(
         )
       : undefined;
 
-  if (chosen.includes("env")) snap.env = await (options.system ?? new LocalSystem()).env(cfg);
+  const sys = options.system ?? new LocalSystem();
+  if (chosen.includes("env")) {
+    snap.env = await sys.env(cfg);
+  } else if (explicit?.includes("storage")) {
+    // Agents asking for "storage" without "env" often want local disk free space.
+    const localDisks = sys.disksOnly ? await sys.disksOnly(cfg) : (await sys.env(cfg)).disks;
+    if (localDisks.length > 0) snap.local_disks = localDisks;
+  }
   if (chosen.includes("user")) snap.user = { name: cfg.user_name, notes: cfg.user_notes };
   if (chosen.includes("history") && options.store) {
     try {
@@ -240,6 +262,12 @@ export async function snapshot(
 const isState = (value: string): value is TaskState =>
   (TASK_STATES as readonly string[]).includes(value);
 
+const isKind = (value: string): value is TaskKind =>
+  (TASK_KINDS as readonly string[]).includes(value);
+
+const isKindFilter = (value: string): value is TaskKindFilter =>
+  (TASK_KIND_FILTERS as readonly string[]).includes(value);
+
 /**
  * Apply the task this call names, if any, and say what the walltime section
  * should show. Like the call log, it never fails the call: problems become notes.
@@ -253,14 +281,18 @@ function logTask(
   const notes: string[] = [];
   const title = oneLine(options.task, TASK_MAX);
   const state = options.state?.trim().toLowerCase() || undefined;
+  const rawKind = options.kind?.trim().toLowerCase() || undefined;
   if (options.task !== undefined && !title) {
     notes.push("walltime: task must be a short line of text; nothing was logged");
   }
-  if (!title && (state || options.note)) {
-    notes.push("walltime: state and note only apply with task; ignored");
+  if (!title && (state || options.note || rawKind)) {
+    notes.push("walltime: state, kind and note only apply with task; ignored");
   }
   if (state && !isState(state)) {
     notes.push(`walltime: unknown state "${state}"; valid: ${TASK_STATES.join(", ")}`);
+  }
+  if (rawKind && !isKind(rawKind)) {
+    notes.push(`walltime: unknown kind "${rawKind}"; valid: ${TASK_KINDS.join(", ")}`);
   }
   const store = options.store;
   const shown = pickSections(wanted, cfg).chosen.includes("walltime");
@@ -273,13 +305,21 @@ function logTask(
   };
   const project = resolveProject(options.project, options.cwd);
   const query: WalltimeQuery & { outcome?: TaskOutcome } = { who, project, force: Boolean(title) };
-  if (!title || (state && !isState(state))) return { walltime: query, notes };
+  if (!title || (state && !isState(state)) || (rawKind && !isKind(rawKind))) {
+    return { walltime: query, notes };
+  }
+
+  const cleanedNote = truncateNote(options.note, NOTE_MAX);
+  if (cleanedNote.truncated) {
+    notes.push(`walltime: note shortened to ${NOTE_MAX} characters`);
+  }
 
   if (store.logTask) {
     try {
       const event: TaskEvent = {
         task: title,
-        note: oneLine(options.note, NOTE_MAX),
+        kind: rawKind as TaskKind | undefined,
+        note: cleanedNote.text,
         state: state as TaskState | undefined,
         project,
       };
@@ -297,11 +337,16 @@ function logTask(
   } else if (action === "none" && options.note) {
     // A progress note on a run that was never started; a bare name is only a look at its times.
     notes.push(`walltime: no open run of "${title}"; pass state start to begin timing it`);
+  } else if (action === "conflict") {
+    notes.push("walltime: kind conflicts with the open run; no change made");
   } else if (action === "off") {
     notes.push("walltime: not logged, because walltime.keep is 0");
   }
+  const effectiveKind: TaskKind | undefined =
+    query.outcome?.run?.kind ?? (rawKind as TaskKind | undefined);
   query.focus = {
     key: taskKey(title),
+    kind: effectiveKind,
     skip: action === "finished" ? query.outcome?.id : undefined,
   };
   return { walltime: query, notes };
@@ -311,17 +356,40 @@ function logTask(
 export function walltimeLookup(
   store: CallLog | undefined,
   cfg: Config,
-  args: { task?: string; project?: string; limit?: number; cwd?: string } = {},
+  args: { task?: string; project?: string; limit?: number; kind?: string; cwd?: string } = {},
 ): string {
   if (!store?.taskReport) return "walltime: unavailable (no task log here)";
+  const rawKind = args.kind?.trim().toLowerCase() || "all";
+  if (!isKindFilter(rawKind)) {
+    return `walltime: unknown kind "${rawKind}"; valid: ${TASK_KIND_FILTERS.join(", ")}`;
+  }
   const every = args.project?.trim().toLowerCase() === "all";
   const project = every ? undefined : resolveProject(args.project, args.cwd);
   try {
-    const report = store.taskReport(project, oneLine(args.task, TASK_MAX), args.limit ?? 20);
+    const report = store.taskReport(
+      project,
+      oneLine(args.task, TASK_MAX),
+      args.limit ?? 20,
+      rawKind,
+    );
     return walltimeReport(report, cfg.timezone);
   } catch (error) {
     return `walltime: unavailable (${reason(error)})`;
   }
+}
+
+/** `construkt stats`: read-only summary of persisted calls and tasks. */
+export function statsLookup(
+  store: CallLog | undefined,
+  cfg: Config,
+  options: { format?: string; now?: Date } = {},
+): string {
+  if (!store?.stats) throw new Error("no state store here");
+  const report = store.stats(options.now ?? new Date(), {
+    historyKeep: cfg.history_keep,
+    walltimeKeep: cfg.walltime_keep,
+  });
+  return options.format === "json" ? JSON.stringify(report) : statsText(report, cfg.timezone);
 }
 
 /** Measure, log the call, and return the snapshot as text or JSON text. */
@@ -338,6 +406,9 @@ export async function orient(
   if (walltime?.outcome?.action === "finished" && snap.walltime && !snap.walltime.note) {
     snap.walltime.finished = walltime.outcome.run;
   }
+  if (walltime?.outcome?.action === "dropped" && snap.walltime && !snap.walltime.note) {
+    snap.walltime.dropped = walltime.outcome.run;
+  }
   snap.notes.push(...notes);
   if (options.record !== false && options.store) {
     try {
@@ -350,8 +421,9 @@ export async function orient(
       } else {
         options.store.recordCall(now, chosen, format, options.client, cfg.history_keep);
       }
-    } catch {
-      // A full disk or a locked file is not the agent's problem.
+    } catch (error) {
+      const message = reason(error);
+      if (/history migration stopped|newer history schema/.test(message)) snap.notes.push(message);
     }
   }
   return format === "json" ? renderJson(snap) : renderText(snap, { detail: options.detail });
