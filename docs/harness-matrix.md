@@ -10,11 +10,14 @@ started with Bun 1.4.2) and gave the same results. The third, also TypeScript,
 added Codex with a model, Cursor, Antigravity and Cline, the three desktop apps,
 and the first remote host that answered.
 
-Those rounds were run when the server had four tools. It now has five: `discover`
-was added afterwards, along with disk kinds and the storage section, and no
-harness has been re-observed since. The tool counts below are what was seen then.
-[Storage and discovery](#storage-and-discovery) records what has been measured of
-the new parts, from the command line.
+Those rounds were run when the server had four tools. It later grew to five
+(`discover`), then six (`walltime` in 0.2.0), and was streamlined back to five
+in 0.3.0 by retiring the redundant `probe_host` MCP tool (`discover` with `hosts`
+replaces it; `construkt probe` stays on the CLI). The tool counts in the table
+below are what was observed during the initial 2026-11-28 rounds.
+[Five-day field study](#five-day-field-study-2026-11-30-to-2026-12-04-v020)
+records real organic usage across harnesses before 0.3.0, and
+[Storage and discovery](#storage-and-discovery) records CLI measurements.
 
 ## Summary
 
@@ -210,11 +213,33 @@ Two things to know:
 | Walltime section, nothing clocked yet (printed by default) | 107 | about 31 |
 | Walltime section, one open task | 133 | about 38 |
 | Walltime section, three finished runs | 262 | about 75 |
-| Server instructions (297 before the clocking sentence) | 416 | |
-| `orient` description (326 before the clocking sentences) | 552 | |
-| `walltime` description, not loaded up front | 353 | |
+| Server instructions (297 before clocking; 416 in 0.2.0; 409 in 0.3.0) | 409 | |
+| `orient` description (326 before clocking; 552 in 0.2.0; 533 in 0.3.0) | 533 | |
+| `walltime` description, not loaded up front (353 in 0.2.0) | 335 | |
 
 Token figures are characters divided by 3.5, not a tokenizer count.
+
+## Five-day field study (2026-11-30 to 2026-12-04, v0.2.0)
+
+After shipping `0.2.0`, real daily sessions on Windows 11 were mined from
+`history.db` and harness transcripts across Codex, Claude Code, Antigravity and
+OpenCode. Zero `CLAUDE.md`/`AGENTS.md` rules or user prompts mentioned construkt
+in the observed sample. OpenCode had no registered server during this window. Deduplicated trace counts (`277` Codex + `108`
+Claude Code + `1` Antigravity = `386` real calls, plus `11` dogfood calls on
+11-28/11-29 = `397`) reconciled against `history.db`'s highest call ID (`399`).
+
+| Metric | Observation (v0.2.0) | Change shipped in v0.3.0 |
+|---|---|---|
+| Tool mix (`n = 386` real calls) | `orient` **386 (100%)**; `walltime`, `discover`, `config_get`, `config_set`, `probe_host` **0 each** | Retired redundant `probe_host` MCP tool; added `more: call walltime...` hint inside `orient`; wired hook `cwd` to `walltime` |
+| Explicit `sections` filtering | **366 / 386 (94.8%)** passed explicit `sections`; `format: "json"` **0%**; `detail: true` **1 (0.26%)** | Kept compact plain text default; added inline free GB to compact `disk:` lines |
+| `storage` section confusion | Requested **28 times** (27 Codex, 1 Antigravity) with 0 rclone remotes configured — 3 times without `env` during local disk moves | Requesting `storage` without `env` now includes local disks; explicitly requested empty sections print a status line instead of `""` |
+| Antigravity lazy MCP adoption | **1 / 12** sessions (`8.3%`); lone call (`sections: ["user","storage"]`) returned `""` (0 bytes); 4 other sessions ran 18 shell hardware probes | Never return `""`; split out tiny `construkt-orient` trigger skill in `~/.gemini/config/skills` |
+| Codex skill open tax | **34 unique opens** of stale `construkt-setup/SKILL.md` (`~947` tokens each, `~32.2k` tokens total) triggered by `"Call the orient tool before..."` | Removed runtime trigger from `construkt-setup`; kept tiny `construkt-orient` inside Antigravity/OpenCode-only skill folders |
+| Model split (hidden from DB) | `model` was `NULL` on **100%** of rows (no `--hook` installed), while `session` arrived on **100%** without hooks. Traces showed `gpt-6.2-astra` `11/12` vs `gpt-6.2-sol` `0/4`; `claude-opus-5-5` `103/108` calls vs `claude-fable-5-2` `5/108` (0 fresh starts) | Documented in matrix & README; added `construkt stats` showing model/client/version breakdown |
+| Task key repeatability | `134` rows (`123` done, `11` open) → `118` distinct keys. Claude `hub run` repeated **8x** (median `6.1m`, `4.8–7.7m`), while engine check drifted across 6 names and Codex logged `103` unique one-off titles (0% repeat) | Added `kind: "work" \| "milestone"` so milestones stay separate from `"work"` medians; surfaced `known:` repeatable keys inline; flagged `>3x median` outliers |
+| Note truncation & drops | `35 / 80` Codex notes (`43.8%`, max `240` chars) hard-sliced mid-word at `120`; `drop` printed no confirmation | Raised `NOTE_MAX` to `240` with word-boundary `...` and warning `note:`; added `dropped:` confirmation line |
+| Concurrent subagents & staleness | Codex shared one stdio server across 79 subagents, overflowing `LIMIT 3` open tasks 8 times; abandoned open tasks stayed pinned up to 110h | Raised open cap to `5` (`+ and N more open`); collapsed `>24h` open runs to `stale:`; added 1-line `elsewhere:` summary for active `<6h` other-session tasks |
+| Call history retention | `history.keep = 200` evicted rows `1–199` in under 3 days (`~80–120` calls/day) | Bumped `history.keep` and `walltime.keep` defaults to `2000`; added versioned SQLite migrations with one-time `.v<old>.bak` backups |
 
 ## Walltime clocking, first dogfood
 

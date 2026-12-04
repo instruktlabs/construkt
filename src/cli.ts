@@ -14,11 +14,11 @@ import { Store } from "./history.ts";
 import { HARNESSES, HOOK_HARNESSES, InstallError, install, RUNTIMES } from "./install.ts";
 import { probeReport, SshProber } from "./remotes.ts";
 import { serve } from "./server.ts";
-import { orient, walltimeLookup } from "./snapshot.ts";
+import { orient, statsLookup, walltimeLookup } from "./snapshot.ts";
 import { StorageProber } from "./storage.ts";
 import { LocalSystem } from "./system.ts";
 import { VERSION } from "./version.ts";
-import { TASK_STATES } from "./walltime.ts";
+import { TASK_KIND_FILTERS, TASK_KINDS, TASK_STATES } from "./walltime.ts";
 
 const USAGE = `usage: construkt <command> [options]
 
@@ -27,13 +27,14 @@ Tells an agent where it is running: machine, load, reachable hosts, user, date a
 commands:
   orient    print the snapshot
               -s, --sections <list>  comma separated: time,env,remotes,storage,user,history,
-                                     walltime
+                                     walltime (storage without env includes local disks)
               -f, --format <fmt>     text (default) or json
               --fresh                re-check hosts and storage instead of using kept answers
               --detail               every disk with free space, each host and target in full
               --task <name>          the task or workflow to clock: start, check in on, finish
+              --kind <kind>          work (default, repeatable medians) or milestone (one-off)
               --state <state>        start, done or drop (default: check in)
-              --note <text>          one line on where the task stands
+              --note <text>          one line (up to 240 chars) on status or drop reason
               --project <name>       file the task under this project, not the detected one
               --client <name>        harness/client name in the invocation log (default: cli)
               --model <name>         active model name recorded in the invocation log
@@ -45,14 +46,17 @@ commands:
               --client <name>        fallback harness/client name when MCP omits clientInfo
               --model <name>         default model name recorded in the invocation log
               --session <id>         default session ID recorded in the invocation log
-  hook      record PreToolUse/BeforeTool hook context from stdin JSON for the next orient call
+  hook      record PreToolUse/BeforeTool hook context from stdin JSON for the next orient/walltime call
               --client <name>        harness name (claude-code, codex, cursor, gemini, ...)
               --model <name>         active model name (overrides stdin)
               --session <id>         active session ID (overrides stdin)
   walltime [task]
             how long clocked tasks took; with a name, every run of the tasks it matches
               --project <name>       a project, or all (default: this repository's)
+              --kind <kind>          work, milestone, or all (default)
               --limit <n>            at most this many tasks, or runs (default: 20)
+  stats     summarize persisted call history, clients, sections and repeated task medians
+              -f, --format <fmt>     text (default) or json
   probe <host>
             test whether a host is reachable over ssh
               --timeout <seconds>    connect timeout (default: 5)
@@ -62,14 +66,14 @@ commands:
   config path | show | set <key=value>...
             show or change the config file; a value is JSON or a plain string
   install <harness>
-            register the server and copy the setup skill into a harness:
+            register the server and copy skills into a harness:
             ${HARNESSES.join(", ")}
               --scope <scope>        user (default) or project
               --from <source>        a checkout directory, a built bundle, or a package
                                      spec, instead of the published package
               --runtime <name>       ${RUNTIMES.join(" or ")} (default: bun when installed)
               --hook                 add lifecycle hooks (${HOOK_HARNESSES.join(", ")})
-              --no-skill             do not copy the setup skill
+              --no-skill             do not copy skill files
               --dry-run              print what would change, do nothing
 
   -h, --help      show this help
@@ -138,6 +142,7 @@ async function cmdOrient(args: string[]): Promise<number> {
     detail: { type: "boolean", default: false },
     "no-log": { type: "boolean", default: false },
     task: { type: "string" },
+    kind: { type: "string" },
     state: { type: "string" },
     note: { type: "string" },
     project: { type: "string" },
@@ -147,6 +152,9 @@ async function cmdOrient(args: string[]): Promise<number> {
   }
   if (values.state !== undefined && !(TASK_STATES as readonly string[]).includes(values.state)) {
     throw new UsageError(`--state must be one of: ${TASK_STATES.join(", ")}`);
+  }
+  if (values.kind !== undefined && !(TASK_KINDS as readonly string[]).includes(values.kind)) {
+    throw new UsageError(`--kind must be one of: ${TASK_KINDS.join(", ")}`);
   }
   if (values["hook-format"] !== "text" && values["hook-format"] !== "cursor") {
     throw new UsageError("--hook-format must be text or cursor");
@@ -173,6 +181,7 @@ async function cmdOrient(args: string[]): Promise<number> {
     detail: values.detail,
     record: !values["no-log"],
     task: values.task,
+    kind: values.kind,
     state: values.state,
     note: values.note,
     project: values.project,
@@ -226,21 +235,48 @@ async function cmdHook(args: string[]): Promise<number> {
 function cmdWalltime(args: string[]): number {
   const { values, positionals } = parse(
     args,
-    { project: { type: "string" }, limit: { type: "string", default: "20" } },
+    {
+      project: { type: "string" },
+      kind: { type: "string", default: "all" },
+      limit: { type: "string", default: "20" },
+    },
     true,
   );
   const limit = Number(values.limit);
-  if (positionals.length > 1 || !Number.isInteger(limit) || limit < 1) {
-    throw new UsageError("usage: construkt walltime [task] [--project <name|all>] [--limit <n>]");
+  if (
+    positionals.length > 1 ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    !(TASK_KIND_FILTERS as readonly string[]).includes(values.kind)
+  ) {
+    throw new UsageError(
+      "usage: construkt walltime [task] [--project <name|all>] [--kind <work|milestone|all>] [--limit <n>]",
+    );
   }
   print(
     walltimeLookup(new Store(), loadConfig(), {
       task: positionals[0],
       project: values.project,
+      kind: values.kind,
       limit,
     }),
   );
   return 0;
+}
+
+function cmdStats(args: string[]): number {
+  const { values } = parse(args, { format: { type: "string", short: "f", default: "text" } });
+  if (values.format !== "text" && values.format !== "json") {
+    throw new UsageError("--format must be text or json");
+  }
+  try {
+    print(statsLookup(new Store(), loadConfig(), { format: values.format }));
+    return 0;
+  } catch (error) {
+    const message = `stats: unavailable (${error instanceof Error ? error.message : error})`;
+    complain(values.format === "json" ? JSON.stringify({ error: message }) : message);
+    return 1;
+  }
 }
 
 async function cmdProbe(args: string[]): Promise<number> {
@@ -363,6 +399,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         return await cmdHook(rest);
       case "walltime":
         return cmdWalltime(rest);
+      case "stats":
+        return cmdStats(rest);
       case "probe":
         return await cmdProbe(rest);
       case "discover":

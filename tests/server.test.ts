@@ -112,13 +112,14 @@ describe.each(ERAS)("%s connection", (mode) => {
     const { tools } = await client.listTools();
     const orient = tools.find((tool) => tool.name === "orient")!;
     expect(orient.description).toBe(ORIENT_DESCRIPTION);
-    expect(orient.annotations?.readOnlyHint).toBe(true);
+    expect(orient.annotations?.readOnlyHint).toBe(false);
     expect(orient._meta?.["anthropic/alwaysLoad"]).toBe(true);
     expect(orient.outputSchema).toBeUndefined();
     expect(Object.keys(orient.inputSchema.properties ?? {}).sort()).toEqual([
       "detail",
       "format",
       "fresh",
+      "kind",
       "note",
       "project",
       "sections",
@@ -145,7 +146,7 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(asked).toEqual([false, true]);
     const brief = (await call(client, "orient", { sections: ["env"] })).text;
     const long = (await call(client, "orient", { sections: ["env"], detail: true })).text;
-    expect(brief).toBe("env: box (this machine)\n  disk: / 100 GB - 50% used");
+    expect(brief).toBe("env: box (this machine)\n  disk: / 100 GB, 50 GB free - 50% used");
     expect(long).toBe("env: box (this machine)\n  disks:\n    / - 100 GB, 50 GB free (50% used)");
   });
 
@@ -175,7 +176,7 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(calls).toEqual([[["time"], "text", "test-harness"]]);
   });
 
-  test("all six tools are text only and only config_set writes", async () => {
+  test("five text tools advertise orient and config_set writes", async () => {
     const client = await connect(mode);
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual([
@@ -183,16 +184,14 @@ describe.each(ERAS)("%s connection", (mode) => {
       "discover",
       "config_get",
       "config_set",
-      "probe_host",
       "walltime",
     ]);
     expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
     expect(tools.map((tool) => tool.annotations?.readOnlyHint)).toEqual([
-      true,
+      false,
       true,
       true,
       false,
-      true,
       true,
     ]);
     // Only orient is loaded up front; the lookup costs nothing until it is wanted.
@@ -205,7 +204,6 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(configSet.annotations?.destructiveHint).toBe(false);
     expect(configSet.annotations?.idempotentHint).toBe(true);
     expect(tools[1]!.annotations?.openWorldHint).toBe(true);
-    expect(tools[4]!.annotations?.openWorldHint).toBe(true);
   });
 
   test("discover finds candidates, tests the named ones and proposes one change", async () => {
@@ -270,10 +268,9 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(await say("orient")).toContain("setup: not configured yet");
     expect(await say("config_get")).toContain("no config file yet");
 
-    const probed = await say("probe_host", { host: "mini" });
-    expect(probed.split("\n")[0]).toStartWith("mini - up (ssh mini, 38 ms) - macOS 15.1");
-    expect(probed).toContain('to add it: config_set with changes {"remotes.host.mini":');
-    expect(await say("probe_host", { host: "rack1" })).toContain("unreachable");
+    const probed = await say("discover", { hosts: ["mini", "rack1"] });
+    expect(probed).toContain("remotes.host.mini");
+    expect(probed).toContain("unreachable");
 
     const written = await say("config_set", {
       changes: {
@@ -384,7 +381,7 @@ describe.each(ERAS)("%s connection", (mode) => {
   test("state without a task, or done with nothing open, is a note and not a failure", async () => {
     const client = await connect(mode, { instance: "proc-test" });
     const stray = (await call(client, "orient", { sections: ["time"], state: "done" })).text;
-    expect(stray).toContain("note: walltime: state and note only apply with task; ignored");
+    expect(stray).toContain("note: walltime: state, kind and note only apply with task; ignored");
     const unmatched = await call(client, "orient", {
       sections: ["time"],
       task: "never started",
@@ -415,6 +412,8 @@ describe.each(ERAS)("%s connection", (mode) => {
       await call(client, "orient", { sections: ["time"], task: "lint", state: "start" })
     ).text;
     expect(text).toContain("walltime: hooked-repo - nothing clocked before\n  now: lint");
+    store.recordPendingContext(new Date(), { client: "test-harness", cwd: join(repo, "src") });
+    expect((await call(client, "walltime", {})).text).toContain("walltime: hooked-repo");
   });
 
   test("a call with malformed arguments is refused, not guessed at", async () => {
@@ -437,10 +436,8 @@ describe.each(ERAS)("%s connection", (mode) => {
     expect(resources.map((resource) => resource.uri)).toContain(uri);
     const read = await client.readResource({ uri });
     const body = (read.contents[0] as { text?: string }).text ?? "";
-    expect(body).toStartWith(
-      "---\nname: construkt-setup\ndescription: Call the orient tool before",
-    );
-    for (const tool of ["orient", "config_get", "probe_host", "config_set"]) {
+    expect(body).toStartWith("---\nname: construkt-setup\ndescription: Set up, change, ");
+    for (const tool of ["orient", "config_get", "discover", "config_set"]) {
       expect(body).toContain(`\`${tool}\``);
     }
     // The Skills extension exists only on 2026-07-28 connections. A handshake-era

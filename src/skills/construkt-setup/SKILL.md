@@ -1,17 +1,17 @@
 ---
 name: construkt-setup
-description: Call the orient tool before environment-dependent or time-sensitive work. Use this skill to set up, change or troubleshoot the construkt server - machine name, user notes, remote hosts, cloud storage.
+description: Set up, change, or troubleshoot the construkt MCP server (machine name, notes, user preferences, SSH remotes, cloud storage). Only use when configuring or fixing construkt.
 ---
 
 # construkt setup
 
-construkt is an MCP server that tells you where you are running. Its `orient` tool
-returns the machine (OS, CPU, RAM, GPU, each disk and what kind it is), its current
-load, the other machines and cloud storage you can reach, who you are working for,
-and the current date, local time, and timezone.
+construkt is an MCP server (`v0.3.0`) that tells you where you are running. Its
+`orient` tool returns the machine (OS, CPU, RAM, GPU, each disk with free space
+and kind), its current load, the other machines and cloud storage you can reach,
+who you are working for, local time with timezone, and task wall-time history.
 
 Everything below is done with the server's own tools: `orient`, `discover`,
-`config_get`, `probe_host` and `config_set`. No scripts or shell commands are
+`config_get`, `config_set` and `walltime`. No scripts or shell commands are
 needed. If those tools are not available, the construkt MCP server is not
 connected in this session; say so and stop.
 
@@ -59,7 +59,7 @@ a form.
    {
      "env.name": "forge",
      "env.notes": "Primary workstation. Run GPU jobs here.",
-     "user.name": "Matthew",
+     "user.name": "Alex",
      "remotes.host.mini": {"host": "mini", "os": "posix", "notes": "Mac mini, always on."},
      "storage.remote.gdrive": {"target": "gdrive:", "notes": "Archive. 5 TB."}
    }
@@ -82,19 +82,34 @@ the current contents. Then send only the keys that change.
 - `"remotes.host.<name>": null` removes a remote; `"storage.remote.<name>": null`
   removes a storage target.
 - `remotes.host.<name>.notes` and the other fields can be changed one at a time.
-- `probe_host` tests one machine the user names; `discover` with `storage` tests a
-  storage target.
+- Use `discover` with `hosts: ["<alias>"]` to test one machine the user names, or
+  `storage: ["<remote>:"]` to test one cloud storage target.
 
 ## Clocking long work
 
-Nothing has to be set up for this. When a build, test run or other workflow
-starts, call `orient` with `task` (a short, general name such as "test suite")
-and `state: "start"`; when it ends, call it again with the same name and
-`state: "done"`. The `walltime` section then shows when your task started and
-what earlier runs in this project took, and the `walltime` tool lists every run
-of a task. Use the same name for the same kind of work, keep project and
-personal details out of names and notes, and use `state: "drop"` for a run that
-should not count. If the section names the wrong project, pass `project`.
+Nothing has to be set up for this. Pass `task` with `state: "start"` when work
+begins and `state: "done"` when it finishes (`state: "drop"` discards a run that
+should not count):
+
+- **`kind: "work"` (default):** repeatable commands and workflows (such as `"test suite"`
+  or `"release build"`). Reuse exact names — check the `known:` line in `orient`
+  first — so medians actually accumulate.
+- **`kind: "milestone"`:** one-off session, turn, or subagent summaries. Tracked
+  with elapsed wall time and notes without polluting repeatable `"work"` medians.
+- Notes are one line up to 240 characters (trimmed on a word boundary if longer).
+  Keep personal details, secrets and sensitive text out of task names and notes.
+- If the section names the wrong project, pass `project`. Use the `walltime` tool
+  to browse older tasks or filter by `kind`.
+
+## Inspecting history and upgrading
+
+- Run `construkt stats` in a shell to view retained call counts, clients, models,
+  sections, repeated work medians and schema version.
+- History lives in SQLite (`history.db`, default `history.keep = 2000` and
+  `walltime.keep = 2000`) and migrates forward automatically on upgrade, saving a
+  one-time `.v<N>.bak` backup first.
+- After upgrading the package or rebuilding a local checkout, re-run
+  `construkt install <harness>` so copied skill files stay in sync.
 
 ## Rules
 
@@ -128,7 +143,9 @@ should not count. If the section names the wrong project, pass `project`.
   sign-in.
 - Storage shows `checked 40m ago`: quota figures are kept for an hour by default
   (`storage.cache_s`), because asking costs a network round trip. Call `orient`
-  with `fresh` to ask now, and `detail` to see free space in GB.
+  with `fresh` to ask now, and `detail` to see each target's full breakdown.
+  Calling `orient` with `sections: ["storage"]` (without `"env"`) includes local
+  disks alongside cloud targets.
 - A disk has no kind after it: the platform did not say what it is. On Windows
   and macOS the kind appears from the second call after a drive is attached.
 - `virtual disk`: a hypervisor or cloud provides it, often over the network, and
@@ -142,5 +159,8 @@ should not count. If the section names the wrong project, pass `project`.
 - `note: walltime: no open run of "..." to finish`: the task was started under
   another name, by another session, or more than a week ago. Nothing was
   recorded; start it again next time.
+- A `stale:` line in `walltime`: open tasks untouched for over 24h collapse into
+  one count so they do not crowd out active runs. Pass `state: "done"` or `"drop"`
+  to clear them; they expire after 7 days.
 - A field is missing from the output (for example GPU load): it could not be
   measured on that machine. construkt leaves it out instead of guessing.

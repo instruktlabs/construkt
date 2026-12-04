@@ -18,7 +18,7 @@ env: forge (this machine)
   cpu: AMD Ryzen 9 7950X, 16 cores / 32 threads - load 12%
   ram: 64 GB - 21 GB used (33%)
   gpu: NVIDIA RTX 4090 24 GB - util 3%, vram 1.2 / 24 GB
-  disk: / 1.8 TB - 62% used (NVMe SSD) | /data 4 TB - 41% used (HDD)
+  disk: / 1.8 TB, 700 GB free - 62% used (NVMe SSD) | /data 4 TB, 2.4 TB free - 41% used (HDD)
   uptime: 6d 4h
   notes: Primary workstation. Run GPU jobs here.
 
@@ -30,8 +30,8 @@ storage:
   gdrive - up (rclone gdrive:) - 5 TB, 5% used - checked 40m ago
     notes: Archive.
 
-user: Matthew
-  notes: Prefers uv for Python.
+user: Alex
+  notes: Run long builds on the build host.
 
 history: 3 calls in the last 24h
   last: 2026-11-28 09:15 EST (2h 27m ago) from claude-code
@@ -39,43 +39,59 @@ history: 3 calls in the last 24h
 
 walltime: construkt - 9 tasks clocked by agents, times are rough
   now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
+  elsewhere: sample-app/build (codex, updated 18m ago)
   past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)
+  known: test suite (4m, 6x), lint (1m, 4x)
+  more: call walltime to browse all 9 tasks
 ```
 
 ## Why
 
 Proprioception is the sense that tells you where your own body is and what it is
 doing, without looking. Agents do not have one. A model starts a session not
-knowing which machine it is on, whether that machine is already busy, what else
-it can reach, or what day it is, and it will guess rather than ask. construkt is
-that missing sense, as one tool call.
+knowing which machine it is on, whether another agent is already saturating the
+CPU or GPU, how much free space sits on each drive, what else it can reach, or
+how long it has been working — and it will guess rather than ask. construkt is
+that missing sense, as one compact tool call.
 
 People who have lost touch with reality are told to go touch grass. Agents need
 to touch metal.
 
-### What it aims to improve
+### What it is built for
 
-Among other things:
+Informed by five days of real multi-harness usage ([docs/harness-matrix.md](docs/harness-matrix.md#five-day-field-study-2026-11-30-to-2026-12-04-v020)):
 
-- **Wall-time estimates.** Before a long build, test run or encode, an agent can
-  base its estimate on this machine's cores, its current load and the memory
-  free, and say whether a busy machine is worth waiting for. Where agents have
-  clocked the same work before ([Clocking work](#clocking-work)), it can also
-  see how long that took here, and how long ago its own task started.
-- **Benchmarking workflows.** A timing means little without the machine it ran
-  on and how busy that machine was. One `orient` call gives both, so a benchmark
-  can record them next to its numbers, or wait for a quiet moment to measure.
-- **Compute maxxing.** Using all the compute that is there, and no more: as many
-  parallel jobs as the machine or the container's limit allows (two inside a
-  2-CPU container, not the host's eight), the GPU with VRAM free right now, the
-  drive with room for the download, and the other machine that is idle while
-  this one is busy.
-- **Agent well-being.** Starting every session disoriented is no way to work. An
-  agent that knows where it is, what time it is and what it can reach has less
-  to guess, and less to be confidently wrong about.
+- **Shared-host and multi-machine awareness.** Before running a build, GPU job
+  or benchmark, one `orient` call reports live CPU/RAM/GPU load, container CPU
+  and memory limits, inline free disk space and drive media kind (`NVMe SSD` vs
+  `USB HDD`), reachable SSH peers (with `fresh: true` when you need a live
+  check), and fresh active tasks running in other sessions (`elsewhere:`).
+- **Temporal grounding on long runs.** Multi-hour autonomous sessions lose track
+  of wall time. Checking in with `orient` anchors local date, time, timezone and
+  exact elapsed duration since a task began, without calling shell commands.
+- **Empirical workflow medians.** When agents reuse short, canonical names for
+  repeatable commands (`kind: "work"`, e.g. `"hub run"` or `"test suite"`),
+  construkt tracks medians and spreads across harnesses on the same machine, and
+  keeps one-off session notes separate (`kind: "milestone"`).
+- **Benchmarking hygiene.** Record the machine, GPU VRAM and live load alongside
+  timing numbers — or hold off when a sibling session is already pegging the CPU.
 
-These are aims. The blind trials that would measure them
-([docs/blind-trials.md](docs/blind-trials.md)) have not been run live yet.
+### What it is not
+
+- **Not a task or ticket tracker.** `walltime` stores one-line names and short
+  notes (up to 240 chars) for wall-time calibration, not project backlogs or
+  detailed commit logs.
+- **Not a stopwatch or profiler.** Elapsed times span from one `orient` call to
+  another, so they include agent thinking and idle pauses. Outliers over 3x the
+  median are flagged automatically.
+- **Not a network scanner.** It never sweeps LANs or ports; it touches only
+  configured entries or hosts explicitly passed to `discover`.
+- **Not needed on every turn.** Skip it for pure Q&A, or for bare clock lookups
+  inside harnesses that already inject per-turn timestamps.
+
+Controlled blind trials ([docs/blind-trials.md](docs/blind-trials.md)) have not
+been run live yet; organic field observations are recorded in
+[docs/harness-matrix.md](docs/harness-matrix.md).
 
 ## Quick start
 
@@ -109,22 +125,26 @@ The protocol is handled by the official MCP TypeScript SDK
 
 | Tool | What it does | Changes state |
 |---|---|---|
-| `orient` | Returns the snapshot. `sections` narrows it; `format="json"` returns JSON text; `fresh` re-checks hosts and storage now instead of using kept answers; `detail` gives every disk its own line with free space, and each host and storage target all its figures. `task`, `state`, `note` and `project` clock a piece of work ([Clocking work](#clocking-work)). | Appends one log row, and with `task` updates one task row |
-| `discover` | With no arguments, lists the machines and cloud storage this user already has set up, from their ssh config, Tailscale and rclone, contacting nothing. With `hosts` or `storage`, tests those and returns the one change that adds everything that answered. | No |
-| `config_get` | Shows the config file, its path and the keys that can be set. | No |
+| `orient` | Returns the snapshot. `sections` narrows it (requesting `storage` without `env` includes local disks alongside cloud targets); `format="json"` returns JSON text; `fresh` re-checks hosts and storage now instead of using kept answers; `detail` gives every disk its own line, and each host and storage target all its figures. `task`, `kind`, `state`, `note` and `project` clock a piece of work ([Clocking work](#clocking-work)). | Records local telemetry and can start, finish, restart or discard a run (`readOnlyHint: false`) |
+| `discover` | With no arguments, lists the machines and cloud storage this user already has set up, from their ssh config, Tailscale and rclone, contacting nothing. With `hosts` (one or more ssh aliases, hostnames or `user@host`) or `storage`, probes those read-only and returns the one `config_set` change that adds everything that answered. *(Replaces the earlier `probe_host` MCP tool; `construkt probe <host>` remains on the CLI.)* | No |
+| `config_get` | Shows the config file, its path, whether profile fields are unset, and the keys that can be set. | No |
 | `config_set` | Validates a set of changes and writes them. | Yes |
-| `probe_host` | Tests whether one host is reachable over ssh before it is added. | No |
-| `walltime` | Lists the clocked tasks of a project with their median times; with `task`, every run of the tasks whose name contains it. `project="all"` looks across projects. | No |
+| `walltime` | Lists the clocked tasks of a project with work medians and milestone durations; with `task`, every run of the tasks whose name contains it. `kind` filters `work`, `milestone` or `all` (default). `project="all"` looks across projects. | No |
 
 What a call costs depends on the section. The machine's own figures are measured
-every call (about 0.25 s). Each reachable host and storage target costs a network
-round trip, so its answer is kept (a minute for hosts, an hour for storage) and
-printed with its age, `checked 40m ago`. An agent about to act on one of those
-figures, such as before copying 200 GB to a drive, passes `fresh` to pay for a new
-one; `sections` leaves out what it does not need at all.
+every call (about 0.25 s); asking for `sections: ["storage"]` without `"env"`
+reads local disks without running the CPU sample or `nvidia-smi`. Each reachable
+host and storage target costs a network round trip, so its answer is kept (a
+minute for hosts, an hour for storage) and printed with its age, `checked 40m ago`.
+An agent about to act on one of those figures passes `fresh` to pay for a new
+one; `sections` leaves out what it does not need at all. If you explicitly ask
+for an unconfigured section (`remotes`, `storage` or `user`), construkt prints a
+one-line status rather than returning empty text.
 
 Every result is plain text. A value that cannot be measured is left out with a
-reason; nothing is guessed.
+reason; nothing is guessed. The zone abbreviation in the first line (`EST`) is
+printed where the runtime knows an English one; elsewhere only the UTC offset
+is shown.
 
 ### Clocking work
 
@@ -136,36 +156,51 @@ again when it ends, naming it each time, construkt keeps the times:
 orient({task: "release build", state: "start", note: "compiling", sections: ["time"]})
 orient({task: "release build", note: "packaging", sections: ["time"]})   # a check-in
 orient({task: "release build", state: "done", sections: ["time"]})
+orient({task: "auth refactor sprint", kind: "milestone", state: "start", sections: ["walltime"]})
 ```
 
-- **The walltime section** shows the caller's open tasks with when each began,
-  the run it just finished, and the latest finished runs in this project with
-  their median. Passing `task` adds the section whatever `sections` says.
+- **Two kinds (`work` vs `milestone`).** The default `kind: "work"` is for
+  repeatable commands and workflows (`"test suite"`, `"hub run"`, `"release build"`);
+  reuse exact short names so medians accumulate. Use `kind: "milestone"` for
+  one-off turn, session or subagent summaries so they record elapsed wall time
+  and notes without polluting repeatable `"work"` medians. On `done`, check-in
+  or `drop`, the run inherits its starting kind. A conflicting kind leaves it open and reports the conflict.
+- **The walltime section** shows up to 5 of the caller's fresh (`<= 24h`) open
+  tasks (with `and N more open` beyond that), a compact `stale:` count for open
+  tasks untouched for `24h–7d`, a single-line `elsewhere:` summary of fresh
+  (`< 6h`) active tasks in other sessions on this machine, any run just closed
+  (`done:`) or discarded (`dropped:`), the latest finished runs in this project,
+  a `known:` line listing established repeatable `"work"` keys (`>= 2` runs) not
+  currently visible, and a `more:` hint pointing to the `walltime` tool when
+  earlier tasks exist. Passing `task` adds the section whatever `sections` says.
 - **`state`** is `start` (the only thing that starts the clock), `done` (records
-  the time it took) or `drop` (a run that should not count, such as a build that
-  failed at once). Without it, the call checks in on a run already started, and
-  otherwise only shows what that task took before: naming a task to look it up
-  never starts a clock.
+  the time it took) or `drop` (removes a run that should not count and prints a
+  `dropped:` confirmation with its elapsed age and optional note). Without it,
+  the call checks in on a run already started, and otherwise only shows what
+  that task took before: naming a task to look it up never starts a clock.
 - **Times are rough.** A time runs from one `orient` call to another, so it
   includes the agent's own pauses, and only work an agent chose to clock is
-  there. Nothing requires an agent to do it; the record builds up as they do.
+  there. A work run is flagged when it exceeds three times the median of the preceding
+  2–20 retained runs of the same project and key, with a baseline of at least 60 seconds.
 - **Projects.** Each task is filed under the repository the agent works in,
   read from its `.git` (the `origin` name, else the folder; a linked worktree
-  counts as its repository). The working directory comes from the `--hook`
-  context where it is installed, otherwise from the server's own. The section
-  names the project, and `project` overrides it. Outside a repository, tasks
-  are filed under no project and the section covers every project.
+  counts as its repository). Directories without `.git` are not cached forever,
+  so `git init` mid-session is detected automatically. The working directory
+  comes from the `--hook` context where it is installed, otherwise from the
+  server's own. The section names the project, and `project` overrides it.
+  Outside a repository, tasks are filed under no project and the section covers
+  every project.
 - **Whose task.** An open task belongs to the session that started it (the
-  harness's session id, else the server process). Finished times are shared by
+  harness's session id, else the server process). Note that harnesses that share
+  one MCP stdio server across subagents (such as Codex Desktop) share the parent
+  session id as `owner`. Siblings using the same project and key can restart each other’s clocks. Finished times and the `elsewhere:` line are shared by
   every agent on the machine.
-- **Looking back.** The `walltime` tool, or `construkt walltime build`, lists
-  each run of the tasks whose name contains `build`, with when it started, how
-  long it took, the harness, and its last note.
-- Names and notes are cut to one line (64 and 120 characters), and every
-  header says they were clocked by agents, not set by the user. Open tasks
-  nobody has touched for a week are deleted without being counted. The zone abbreviation in the first line (`EST`) is
-printed where the runtime knows an English one; elsewhere only the UTC offset
-is shown.
+- **Looking back.** The `walltime` tool, or `construkt walltime build [--kind work]`,
+  lists each run of matching tasks with start time, duration, harness and note.
+- Names are cut to 64 chars and notes to 240 chars on a word boundary (with `...`
+  and a warning `note:` line if shortened). Keep personal details and secrets
+  out of names and notes. Open tasks untouched for a week are deleted without
+  being counted.
 
 ## Setting it up
 
@@ -223,9 +258,10 @@ so nothing is installed globally. Options:
   the invocation log says which session, and where the harness says it, which
   model, called `orient`:
   - a session-start snapshot (Claude Code, Codex, Cursor);
-  - a hook before each `orient` call that hands the session id to it (Claude
-    Code, Codex, Gemini CLI). The model comes along only where the hook is told
-    it: Codex always, Claude Code only at session start, Gemini CLI never.
+  - a hook before each `orient` or `walltime` call that hands the session id and
+    working directory to it (Claude Code, Codex, Gemini CLI). The model comes
+    along only where the hook is told it: Codex always, Claude Code only at
+    session start (not populated in tested builds), Gemini CLI never.
   Codex runs a new hook only after you trust it with `/hooks`. Cursor gets no
   per-call hook: its `beforeMCPExecution` runs for every server's tools and
   answers whether each may run, which is not construkt's to decide. Other
@@ -235,8 +271,13 @@ so nothing is installed globally. Options:
 
 Where the harness has its own `mcp add` command, the installer runs it. Otherwise
 it merges one key into the harness's JSON file, keeps everything else, and writes
-a `.bak` copy first. The `construkt-setup` skill is copied into the harness's
-skills folder and is also served over MCP.
+a `.bak` copy first. The `construkt-setup` skill (strictly for setup, editing and
+troubleshooting — no runtime trigger, so eager harnesses do not open it on normal
+sessions) is copied into the harness's skills folder and served over MCP. For
+lazy harnesses that do not inject MCP server instructions into context
+(`antigravity` and `opencode`), `install` also places a tiny `construkt-orient`
+trigger skill inside that harness's own skills folder (`~/.gemini/config/skills`
+or `~/.config/opencode/skills`) so it never leaks into other harnesses.
 
 ## Command line
 
@@ -247,13 +288,16 @@ or `npx -y @instruktlabs/construkt`, or put it on `PATH` with
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot
                  [--fresh] [--detail]      re-check now; the long form
-                 [--task <name>]           clock a task: --state start|done|drop,
-                                           --note <text>, --project <name>
+                 [--task <name>]           clock a task: --kind work|milestone,
+                                           --state start|done|drop, --note <text>,
+                                           --project <name>
 construkt walltime [task] [--project all]  what clocked tasks took; with a name, each run
+                   [--kind work|milestone|all]
+construkt stats [-f json]                  summarize persisted calls, clients and medians
 construkt discover [--test]                list machines and storage to add; --test tries them
 construkt probe <host>                     test a host over ssh
 construkt config show | path | set k=v     read or edit the config
-construkt hook [--client <name>]           pass a hook's session (and model) to the next orient
+construkt hook [--client <name>]           pass a hook's session (and model) to the next orient/walltime
 construkt serve [--client <name>]          run the MCP server over stdio
 ```
 
@@ -261,7 +305,7 @@ construkt serve [--client <name>]          run the MCP server over stdio
 
 One TOML file, `~/.config/construkt/config.toml` on Linux and the platform
 equivalent elsewhere (`construkt config path` prints it). `CONSTRUKT_CONFIG`
-overrides the path. The server works with no file at all.
+overrides the path. The server works with no file at all. The following example uses fictional names. Keep your real machine aliases, routes and profile notes in your local config.
 
 ```toml
 [env]
@@ -271,7 +315,7 @@ disks = ["/", "/data"]         # default: all real mounts
 gpu = "auto"                   # auto | nvidia | none
 
 [user]
-name = "Matthew"
+name = "Alex"
 notes = "Anything an agent should know about you."
 
 [time]
@@ -297,11 +341,11 @@ target = "gdrive:"             # an rclone remote, with an optional path
 notes = "Archive."
 
 [history]
-keep = 200                     # rows retained
+keep = 2000                    # rows retained (up to 50000)
 show = 2                       # rows printed by orient
 
 [walltime]
-keep = 500                     # finished task runs retained; 0 turns clocking off
+keep = 2000                    # finished task runs retained (up to 50000); 0 turns clocking off
 show = 3                       # finished runs printed by orient
 
 [server]
@@ -309,10 +353,10 @@ lock = false                   # true disables config_set
 ```
 
 - **Remotes and storage are opt-in.** construkt never scans a network. It
-  contacts only what is listed here, plus what an agent passes to `probe_host` or
-  `discover` to test. The candidates `discover` lists come from three places
-  only: your `~/.ssh/config` (and the files it includes), `tailscale status` and
-  `rclone listremotes`.
+  contacts only what is listed here, plus what an agent passes to `discover` to
+  test (or `construkt probe` on the CLI). The candidates `discover` lists come
+  from three places only: your `~/.ssh/config` (and the files it includes),
+  `tailscale status` and `rclone listremotes`.
 - **Nothing is installed on a remote.** One ssh call in batch mode runs a small
   built-in probe, which also reports the host's disks. ssh uses your existing
   keys, agent and ssh config, and never prompts.
@@ -333,6 +377,30 @@ lock = false                   # true disables config_set
 - **Agent edits are gated.** `config_set` is not marked read-only, so harnesses
   ask before it runs. `lock = true` turns it off, and only a hand edit can change
   the lock.
+
+## Persistence and upgrading
+
+Even though each harness spawns `construkt serve` as a short-lived stdio process,
+all state is persisted outside the package directory in a single shared SQLite
+WAL database (`history.db` beside `config.toml`; override with `CONSTRUKT_STATE`),
+so calls, clocked tasks and remote caches carry over across sessions, harnesses
+and package upgrades:
+
+- **Automatic forward migrations.** Schema revisions are tracked with SQLite's
+  `PRAGMA user_version` (currently `v2`). Before migrating an existing populated
+  database, construkt writes a one-time snapshot backup (`history.db.v<old>.bak`)
+  and applies additive `ALTER TABLE` changes only — historical rows are never
+  dropped or truncated. Databases created by a newer release are tolerated
+  for compatible reads, with writes disabled. A failed backup or migration leaves the prior schema intact.
+- **Version tagging & stats.** New `calls` and `tasks` rows record the construkt
+  `version` that wrote them (older rows stay `NULL`). Run `construkt stats` (or
+  `construkt stats -f json`) at any time to inspect retention headroom, daily
+  call volume, clients, models, versions and top repeated work medians. The command opens an existing database read-only, including legacy files. Sequence values are high-water IDs.
+- **Refreshing copied skills.** Upgrading the package (through `bunx`/`npx` or
+  rebuilding `dist/construkt.mjs`) updates the server immediately, but copies of
+  `SKILL.md` written to `~/.claude/skills`, `~/.agents/skills`, etc. stay where
+  they were. Re-run `construkt install <harness>` after upgrading so skills stay
+  in sync.
 
 ## Development
 

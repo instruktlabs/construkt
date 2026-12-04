@@ -241,6 +241,7 @@ test("pseudo filesystems and duplicate devices are not listed as disks", () => {
 test("sections keep fixed order and ignore unknown names", () => {
   expect(pickSections(["user", "TIME", "bogus"], cfg())).toEqual({
     chosen: ["time", "user"],
+    explicit: ["time", "user"],
     unknown: ["bogus"],
   });
   expect(pickSections(undefined, cfg({ sections: ["env", "time"] }))).toEqual({
@@ -324,5 +325,27 @@ test("orient records the call with its sections, format and client", async () =>
   const options = { cfg: cfg(), system: fakeSystem, now: NOW, store };
   await orient(["time"], "json", { ...options, client: "codex" });
   await orient(["time"], "text", { ...options, record: false });
-  expect(calls).toEqual([[["time"], "json", "codex", 200]]);
+  expect(calls).toEqual([[["time"], "json", "codex", 2000]]);
+});
+
+test("explicit storage uses only the disk probe and empty sections are visible in text", async () => {
+  const system = {
+    env: async () => {
+      throw Error("full env must not run");
+    },
+    disksOnly: async () => [{ mount: "/", total_gb: 10, free_gb: 2, used_pct: 80 }],
+  };
+  const opts = { cfg: cfg(), system, record: false };
+  const report = await orient(["storage", "user", "remotes"], "text", opts);
+  for (const text of [
+    "storage:",
+    "2 GB free",
+    "reachable: none configured",
+    "user: not configured",
+  ])
+    expect(report).toContain(text);
+  const result = JSON.parse(await orient(["storage"], "json", opts));
+  expect(result.local_disks[0].free_gb).toBe(2);
+  expect(result).not.toHaveProperty("explicit");
+  expect(result).not.toHaveProperty("env");
 });

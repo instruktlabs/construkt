@@ -851,6 +851,13 @@ describe("finding what could go in the config", () => {
     expect(parseTailscale("nope").note).toBe("status could not be read");
   });
 
+  test("discovery distinguishes rclone timeout and a bounded final error line", async () => {
+    const failed = await candidates(sources({ rclone: result({ code: 3, err: "first\nlast" }) }));
+    expect(failed.notes).toContain("rclone: could not list its remotes (exit 3: last)");
+    const slow = await candidates(sources({ rclone: result({ timedOut: true }) }));
+    expect(slow.notes).toContain("rclone: timed out listing remotes (10s)");
+  });
+
   test("rclone remotes are listed with their type", () => {
     expect(parseRcloneRemotes("gdrive:   drive\nMy Box: box\nplain:\n\n")).toEqual([
       { target: "gdrive:", type: "drive" },

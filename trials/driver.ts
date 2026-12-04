@@ -459,7 +459,7 @@ function tomlString(value: string): string {
   return value.includes("'") ? JSON.stringify(value) : `'${value}'`;
 }
 
-const READ_ONLY_TOOLS = ["orient", "discover", "config_get", "probe_host", "walltime"].map(
+const TRIAL_TOOLS = ["orient", "discover", "config_get", "walltime"].map(
   (tool) => `mcp__${NAME}__${tool}`,
 );
 const SHELL_TOOLS = ["Bash", "PowerShell", "Read", "Glob", "Grep"];
@@ -545,10 +545,7 @@ export function buildPlan(
     }
     if (tier === 2) args.push("--dangerously-skip-permissions");
     else
-      args.push(
-        "--allowedTools",
-        [...SHELL_TOOLS, ...(withServer ? READ_ONLY_TOOLS : [])].join(","),
-      );
+      args.push("--allowedTools", [...SHELL_TOOLS, ...(withServer ? TRIAL_TOOLS : [])].join(","));
     args.push("--output-format", "stream-json", "--verbose");
     if (options.model) args.push("--model", options.model);
   } else {

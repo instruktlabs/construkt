@@ -216,8 +216,16 @@ export async function candidates(sources: Sources = {}): Promise<Candidates> {
 
   let stores: StoreCandidate[] = [];
   if (rclone.missing) notes.push("rclone: not installed, so no cloud storage can be listed");
-  else if (!ok(rclone)) notes.push("rclone: could not list its remotes");
-  else stores = parseRcloneRemotes(rclone.out);
+  else if (rclone.timedOut) notes.push("rclone: timed out listing remotes (10s)");
+  else if (!ok(rclone)) {
+    const detail = rclone.err
+      .split(/\r?\n/)
+      .map((line) => line.replace(/[\x00-\x1f\x7f]/g, "").trim())
+      .filter(Boolean)
+      .pop();
+    const why = detail ? `exit ${rclone.code}: ${detail.slice(0, 100)}` : `exit ${rclone.code}`;
+    notes.push(`rclone: could not list its remotes (${why})`);
+  } else stores = parseRcloneRemotes(rclone.out);
 
   return { hosts, stores, notes };
 }

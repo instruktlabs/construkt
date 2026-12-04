@@ -7,7 +7,14 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -190,9 +197,9 @@ describe.each(RUNTIMES)("on %s", (runtime) => {
         "discover",
         "config_get",
         "config_set",
-        "probe_host",
         "walltime",
       ]);
+      expect(tools[0]!.annotations?.readOnlyHint).toBe(false);
       expect(tools[0]!._meta?.["anthropic/alwaysLoad"]).toBe(true);
       expect(tools.every((tool) => tool.outputSchema === undefined)).toBe(true);
 
@@ -456,3 +463,17 @@ test("THIRD_PARTY_NOTICES.md covers every package in the bundle and is current",
   // A stale file means a dependency changed: `bun run notices` writes it again.
   expect(file.replace(/\r\n/g, "\n")).toBe(notices(bundle));
 });
+
+for (const runtime of RUNTIMES) {
+  test(`${runtime} stats reports absent state without creating it and returns JSON errors`, async () => {
+    const state = join(dir, "history.db");
+    const first = await runBundle(runtime, ["stats", "-f", "json"]);
+    expect(first.code).toBe(0);
+    expect(JSON.parse(first.out).exists).toBe(false);
+    expect(existsSync(state)).toBe(false);
+    writeFileSync(state, "invalid SQLite content");
+    const invalid = await runBundle(runtime, ["stats", "-f", "json"]);
+    expect(invalid.code).toBe(1);
+    expect(JSON.parse(invalid.err).error).toContain("unavailable");
+  }, 30_000);
+}

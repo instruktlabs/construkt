@@ -27,7 +27,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { homeDir } from "./config.ts";
 import { which as findOnPath, ok, type Runner, run } from "./proc.ts";
-import { NAME, SKILL, skillText } from "./server.ts";
+import { NAME, SKILL, skillText, TRIGGER_SKILL, triggerSkillText } from "./server.ts";
 import { PACKAGE } from "./version.ts";
 
 export const HARNESSES = [
@@ -259,6 +259,19 @@ export function addHookGroup(
       if (!isObject(item)) continue;
       const line = String(item.command ?? "");
       if (!line.includes(HOOK_MARKER) || !verbPattern.test(line)) continue;
+      if (isObject(existing) && existing.matcher !== (matcher || undefined)) {
+        // A user's other hooks must keep their original matcher.
+        if (items.length === 1) {
+          if (matcher) existing.matcher = matcher;
+          else delete existing.matcher;
+          item.command = command;
+        } else {
+          items.splice(items.indexOf(item), 1);
+          groups.push(group);
+        }
+        writeJson(path, data);
+        return `${path}: updated the ${event} hook`;
+      }
       if (line === command) return `${path}: ${event} hook already present`;
       item.command = command;
       writeJson(path, data);
@@ -311,12 +324,20 @@ export function addCursorHook(
 
 // ----------------------------------------------------------------------- skill
 
-/** Write the bundled skill into a harness's skills directory. */
+/** Write the bundled setup skill into a harness's skills directory. */
 export function copySkill(destRoot: string): string {
   const target = join(destRoot, SKILL);
   mkdirSync(target, { recursive: true });
   writeFileSync(join(target, "SKILL.md"), skillText(), "utf8");
   return `${target}: skill copied`;
+}
+
+/** Write the tiny runtime trigger skill (lazy harnesses only: Antigravity, OpenCode). */
+export function copyTriggerSkill(destRoot: string): string {
+  const target = join(destRoot, TRIGGER_SKILL);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "SKILL.md"), triggerSkillText(), "utf8");
+  return `${target}: trigger skill copied`;
 }
 
 // ------------------------------------------------------------------ harnesses
@@ -352,6 +373,7 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
   const stdio = { type: "stdio", command, args };
   const bare = { command, args };
   let skillRoot = join(base, ".agents", "skills");
+  let triggerSkillRoot: string | undefined;
   const steps: Step[] = [];
 
   const cli = async (cmd: string[], what: string, timeoutS = 60): Promise<string> => {
@@ -428,7 +450,13 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
       steps.push({
         describe: `add a PreToolUse hook to ${settings} that runs: ${preLine}`,
         apply: () =>
-          addHookGroup(settings, ["hooks", "PreToolUse"], `mcp__${NAME}__orient`, preLine, "hook"),
+          addHookGroup(
+            settings,
+            ["hooks", "PreToolUse"],
+            `mcp__${NAME}__(orient|walltime)`,
+            preLine,
+            "hook",
+          ),
       });
     }
   }
@@ -467,7 +495,7 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
       steps.push({
         describe: `add a PreToolUse hook to ${hooksFile} that runs: ${preLine}${trust}`,
         apply: () =>
-          `${addHookGroup(hooksFile, ["hooks", "PreToolUse"], `mcp__${NAME}__orient`, preLine, "hook")}${trust}`,
+          `${addHookGroup(hooksFile, ["hooks", "PreToolUse"], `mcp__${NAME}__(orient|walltime)`, preLine, "hook")}${trust}`,
       });
     }
   } else if (harness === "opencode") {
@@ -481,6 +509,9 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
           "opencode",
         )
       : cwd;
+    // OpenCode hides MCP instructions/tools behind its search tool; keep the tiny
+    // trigger inside OpenCode's own skills folder so it never leaks into Codex.
+    triggerSkillRoot = user ? join(configDir, "skills") : join(cwd, ".opencode", "skills");
     const file =
       ["opencode.json", "opencode.jsonc"].map((name) => join(configDir, name)).find(existsSync) ??
       join(configDir, "opencode.json");
@@ -509,7 +540,7 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
           addHookGroup(
             settings,
             ["hooks", "BeforeTool"],
-            `mcp_${NAME}_orient`,
+            `mcp_${NAME}_(orient|walltime)`,
             preLine,
             "hook",
             "ms",
@@ -518,8 +549,9 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
     }
   } else if (harness === "antigravity") {
     if (!user) throw new InstallError("antigravity is configured per user; use --scope user");
-    // The CLI (agy) and the desktop app read this one file. The skill stays in
-    // ~/.agents/skills, which Antigravity lists.
+    // The CLI (agy) and the desktop app read this one file. Put the tiny runtime
+    // trigger in Antigravity's own global skills folder so it never leaks into Codex.
+    triggerSkillRoot = join(home, ".gemini", "config", "skills");
     const path = join(home, ".gemini", "config", "mcp_config.json");
     if (which("agy")) {
       const add = ["agy", "mcp", "add", NAME, "--", ...argv];
@@ -581,6 +613,13 @@ export function plan(harness: string, options: PlanOptions = {}): Step[] {
       describe: `copy the ${SKILL} skill to ${join(skillRoot, SKILL)}`,
       apply: () => copySkill(skillRoot),
     });
+    if (triggerSkillRoot) {
+      const dest = triggerSkillRoot;
+      steps.push({
+        describe: `copy the ${TRIGGER_SKILL} trigger skill to ${join(dest, TRIGGER_SKILL)}`,
+        apply: () => copyTriggerSkill(dest),
+      });
+    }
   }
   return steps;
 }

@@ -147,13 +147,20 @@ export interface History {
   note?: string;
 }
 
+/** "work" = repeatable command/workflow for medians; "milestone" = one-off session/turn note. */
+export type TaskKind = "work" | "milestone";
+
 /**
  * One run of a task an agent named in orient: from the call that opened it to
  * the call that said it was done. Times are UTC ISO.
  */
 export interface TaskRun {
+  updated_age_s?: number;
+  prior_median_s?: number;
   project?: string;
   task: string;
+  /** Omitted for default repeatable "work" runs; set to "milestone" for one-off entries. */
+  kind?: TaskKind;
   started: string;
   ended?: string;
   took_s?: number;
@@ -172,6 +179,7 @@ export interface TaskRun {
 export interface TaskStat {
   project?: string;
   task: string;
+  kind?: TaskKind;
   runs: number;
   median_s: number;
   min_s: number;
@@ -186,24 +194,48 @@ export interface Walltime {
   project?: string;
   /** Distinct tasks with a finished run, in this project. */
   tasks: number;
+  /** Finished milestone runs in scope, when any exist. */
+  milestones?: number;
   open: TaskRun[];
+  /** Fresh open runs belonging to this caller beyond the display cap. */
+  open_more?: number;
+  /** Caller's open runs untouched for over 24h (still open until 7d). */
+  stale_open?: number;
+  /** Fresh (<6h) open runs owned by other sessions on this machine. */
+  elsewhere?: TaskRun[];
+  /** Active other-session runs beyond those shown. */
+  elsewhere_more?: number;
   /** The run this call closed. */
   finished?: TaskRun;
+  /** The run this call dropped. */
+  dropped?: TaskRun;
   recent: TaskRun[];
   /** Earlier runs of the task this call named, when they are not among `recent`. */
   same?: TaskStat;
+  /** Established repeatable work tasks (runs >= 2) not currently shown in recent/finished. */
+  known?: TaskStat[];
   note?: string;
 }
 
 /** One task in a lookup, with its runs when the lookup named a task. */
-export interface TaskSummary extends TaskStat {
-  list?: TaskRun[];
-}
+export type TaskSummary = (
+  | TaskStat
+  | {
+      project?: string;
+      task: string;
+      kind: "milestone";
+      runs: number;
+      last: string;
+      last_took_s: number;
+      note?: string;
+    }
+) & { list?: TaskRun[] };
 
 /** What the walltime tool returns. */
 export interface WalltimeReport {
   project?: string;
   match?: string;
+  kind?: TaskKind | "all";
   tasks: TaskSummary[];
   /** Matching tasks and runs in scope, including any not listed. */
   total_tasks: number;
@@ -212,11 +244,53 @@ export interface WalltimeReport {
   others: { project: string; tasks: number }[];
 }
 
+export interface StatsCount {
+  name: string;
+  count: number;
+}
+
+/** Summary of persisted SQLite telemetry for `construkt stats`. */
+export interface StatsReport {
+  path: string;
+  exists: boolean;
+  schema_version: number;
+  calls: {
+    retained: number;
+    sequence_high_water?: number;
+    keep: number;
+    last_24h: number;
+    last_7d: number;
+    earliest?: string;
+    latest?: string;
+    by_day: StatsCount[];
+    by_client: StatsCount[];
+    by_model: StatsCount[];
+    by_version: StatsCount[];
+    by_section: StatsCount[];
+  };
+  tasks: {
+    total: number;
+    sequence_high_water?: number;
+    finished: number;
+    keep: number;
+    open: number;
+    stale_open: number;
+    work: number;
+    milestones: number;
+    distinct_work_keys: number;
+    repeated_work_keys: number;
+    by_project: StatsCount[];
+    top_repeated: TaskStat[];
+  };
+}
+
 export interface Snapshot {
   time?: TimeInfo;
   env?: Env;
   remotes?: Remote[];
   storage?: Storage[];
+  /** Local disks attached when "storage" is explicitly requested without "env". */
+  local_disks?: Disk[];
   user?: User;
   history?: History;
   walltime?: Walltime;
@@ -226,6 +300,8 @@ export interface Snapshot {
   notes: string[];
   /** Zone used to print stored UTC times; a rendering hint, not part of the data. */
   tz: string;
+  /** Sections explicitly requested by the caller; rendering hint, dropped in JSON. */
+  explicit?: Section[];
 }
 
 export function newRemote(name: string, host: string, extra: Partial<Remote> = {}): Remote {
@@ -234,7 +310,7 @@ export function newRemote(name: string, host: string, extra: Partial<Remote> = {
 
 /** The JSON form: no unmeasured fields, floats rounded, rendering hints dropped. */
 export function toPlain(snap: Snapshot): Record<string, unknown> {
-  const { tz: _tz, ...data } = snap;
+  const { tz: _tz, explicit: _explicit, ...data } = snap;
   return prune(data) as Record<string, unknown>;
 }
 
