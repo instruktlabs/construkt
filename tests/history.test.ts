@@ -509,8 +509,8 @@ test("failed migration rolls back DDL; retry keeps the old snapshot and future s
   expect(existsSync(`${path}.v0.bak`)).toBe(true);
   db.exec("DROP VIEW tasks");
   store.recordCall(NOW, [], "text", "test", 2);
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
-  db.exec("PRAGMA user_version=3");
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+  db.exec("PRAGMA user_version=4");
   expect(() => store.recordCall(NOW, [], "text", "test", 0)).toThrow(/newer/);
   expect(store.stats(NOW, { historyKeep: 0, walltimeKeep: 0 }).calls.retained).toBe(2);
   db.close();

@@ -155,6 +155,7 @@ export type TaskKind = "work" | "milestone";
  * the call that said it was done. Times are UTC ISO.
  */
 export interface TaskRun {
+  device_id?: string;
   updated_age_s?: number;
   prior_median_s?: number;
   project?: string;
@@ -177,6 +178,7 @@ export interface TaskRun {
 
 /** What the finished runs of one task took. Median, min and max cover the last 20. */
 export interface TaskStat {
+  device_id?: string;
   project?: string;
   task: string;
   kind?: TaskKind;
@@ -229,10 +231,11 @@ export type TaskSummary = (
       last_took_s: number;
       note?: string;
     }
-) & { list?: TaskRun[] };
+) & { device_id?: string; list?: TaskRun[] };
 
 /** What the walltime tool returns. */
 export interface WalltimeReport {
+  device_id?: string;
   project?: string;
   match?: string;
   kind?: TaskKind | "all";

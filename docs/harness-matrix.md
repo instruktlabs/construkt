@@ -21,6 +21,21 @@ records real organic usage across harnesses before 0.3.0, and
 
 ## Summary
 
+### Private coordinator qualification (v0.4.0)
+
+Two enrolled devices used one Windows coordinator over a direct Ethernet SSH forward.
+Each connector resolved the project and collected hardware readings on the agent's machine.
+
+| Harness | Observed with the paired connector |
+| --- | --- |
+| Codex | Fresh Windows and Linux sessions used their default registration and requested one-time approval for `orient({})`. The coordinator recorded both session IDs under their respective devices. The Linux agent also logged and queried task runs with the packaged release candidate. |
+| Claude Code | A Windows model session called `orient` for itself and the Linux peer, clocked a task and queried `walltime`. |
+| OpenCode | A Windows model session found the tools through its execution interface, inspected both devices, logged a task and queried its duration. |
+| Cursor CLI | With project-scoped test registration, `mcp list-tools` enumerated `orient` and `walltime` and their arguments. This check covered discovery only. |
+
+The SQLite receipts corroborated task completion for all three model-driven clients.
+The other harness results below describe earlier standalone-server runs.
+
 | Harness | Version | Registered by | Model run observed | Tools at session start | Server instructions | Result reaches model as | Logged client name |
 |---|---|---|---|---|---|---|---|
 | Claude Code | 2.1.332 | `claude mcp add-json` | Yes (`claude -p`) | `orient` fully loaded; other three deferred, names only | Injected, under a `## construkt` heading | One plain text block | `claude-code` |

@@ -57,9 +57,18 @@ import {
  * database writes a one-time backup (`<path>.v<old>.bak`) and runs additive
  * migrations only — historical rows are never dropped or truncated.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    credential TEXT UNIQUE, invitation TEXT UNIQUE, expires INTEGER,
+    sample TEXT, seen INTEGER
+);
+CREATE TABLE IF NOT EXISTS device_events (
+    device_id TEXT NOT NULL, event TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
+    ts INTEGER NOT NULL, PRIMARY KEY(device_id,event)
+);
 CREATE TABLE IF NOT EXISTS calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
@@ -304,6 +313,13 @@ export class Store {
       db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'work'");
     }
     if (!tasksCols.has("version")) db.exec("ALTER TABLE tasks ADD COLUMN version TEXT");
+    for (const [table, cols] of [
+      ["calls", callsCols],
+      ["tasks", tasksCols],
+    ] as const) {
+      if (!cols.has("device_id"))
+        db.exec(`ALTER TABLE ${table} ADD COLUMN device_id TEXT NOT NULL DEFAULT 'local'`);
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
@@ -388,14 +404,14 @@ export class Store {
     format: string,
     client: string | undefined,
     keep: number,
-    meta?: { model?: string; session?: string; version?: string },
+    meta?: { model?: string; session?: string; version?: string; device?: string },
   ): void {
     this.#write((db) => {
       if (keep > 0) {
         query(
           db,
-          "INSERT INTO calls (ts, sections, format, client, model, session, version) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO calls (ts, sections, format, client, model, session, version, device_id) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           (insert) =>
             insert.run(
               stamp(now),
@@ -405,6 +421,7 @@ export class Store {
               meta?.model ?? null,
               meta?.session ?? null,
               meta?.version ?? VERSION,
+              meta?.device ?? "local",
             ),
         );
       }
@@ -522,137 +539,114 @@ export class Store {
    * an open run. Prunes stale open runs and finished runs past `keep`.
    */
   logTask(now: Date, who: TaskOwner, event: TaskEvent, keep: number): TaskOutcome {
+    const device = who.device ?? "local";
+    let outcome: TaskOutcome = { action: "none" };
+    this.#write((db) => {
+      const request = JSON.stringify([
+        who.owner,
+        event.task,
+        event.project,
+        event.kind,
+        event.state,
+        event.note,
+      ]);
+      if (who.eventId) {
+        const cached = query(
+          db,
+          "SELECT request,result FROM device_events WHERE device_id=? AND event=?",
+          (q) => q.get(device, who.eventId!),
+        );
+        if (cached) {
+          if (cached.request !== request)
+            throw new Error("event id was reused for a different request");
+          outcome = JSON.parse(String(cached.result));
+          return;
+        }
+      }
+      outcome = this.#applyTask(db, now, who, event, keep);
+      if (who.device && outcome.run) outcome.run.device_id = who.device;
+      if (who.eventId) {
+        query(db, "DELETE FROM device_events WHERE ts < ?", (q) => q.run(now.getTime() - 86400000));
+        query(
+          db,
+          "INSERT INTO device_events (device_id,event,request,result,ts) VALUES (?,?,?,?,?)",
+          (q) => q.run(device, who.eventId!, request, JSON.stringify(outcome), now.getTime()),
+        );
+      }
+    });
+    return outcome;
+  }
+
+  #applyTask(db: Database, now: Date, who: TaskOwner, event: TaskEvent, keep: number): TaskOutcome {
+    const device = who.device ?? "local";
     const key = taskKey(event.task);
     const project = event.project ?? null;
     const when = stamp(now);
     let outcome: TaskOutcome = { action: "none" };
-    this.#write((db) => {
-      const stale = stamp(new Date(now.getTime() - STALE_OPEN_S * 1000));
-      query(db, "DELETE FROM tasks WHERE ended IS NULL AND updated < ?", (prune) =>
-        prune.run(stale),
-      );
-      if (keep <= 0) {
-        query(db, "DELETE FROM tasks", (prune) => prune.run());
-        outcome = { action: "off" };
-        return;
-      }
-      const open = query(
+    const stale = stamp(new Date(now.getTime() - STALE_OPEN_S * 1000));
+    query(db, "DELETE FROM tasks WHERE ended IS NULL AND updated < ?", (prune) => prune.run(stale));
+    if (keep <= 0) {
+      query(db, "DELETE FROM tasks", (prune) => prune.run());
+      return { action: "off" };
+    }
+    const open = query(
+      db,
+      "SELECT id, kind, started, note FROM tasks WHERE ended IS NULL AND owner = ? AND device_id = ? AND key = ? " +
+        "AND project IS ? ORDER BY id DESC LIMIT 1",
+      (select) => select.get(who.owner, device, key, project),
+    );
+    const remove = (id: Value) => query(db, "DELETE FROM tasks WHERE id = ?", (del) => del.run(id));
+    const openKind = open ? normalizeKind(text(open.kind)) : undefined;
+    const insert = (kind: TaskKind): number => {
+      query(
         db,
-        "SELECT id, kind, started, note FROM tasks WHERE ended IS NULL AND owner = ? AND key = ? " +
-          "AND project IS ? ORDER BY id DESC LIMIT 1",
-        (select) => select.get(who.owner, key, project),
+        "INSERT INTO tasks (project, key, title, kind, note, owner, client, model, version, device_id, started, updated) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (add) =>
+          add.run(
+            project,
+            key,
+            event.task,
+            kind,
+            event.note ?? null,
+            who.owner,
+            who.client ?? null,
+            who.model ?? null,
+            who.version ?? VERSION,
+            device,
+            when,
+            when,
+          ),
       );
-      const remove = (id: Value) =>
-        query(db, "DELETE FROM tasks WHERE id = ?", (del) => del.run(id));
-      const openKind = open ? normalizeKind(text(open.kind)) : undefined;
-      const insert = (kind: TaskKind): number => {
-        query(
-          db,
-          "INSERT INTO tasks (project, key, title, kind, note, owner, client, model, version, started, updated) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          (add) =>
-            add.run(
-              project,
-              key,
-              event.task,
-              kind,
-              event.note ?? null,
-              who.owner,
-              who.client ?? null,
-              who.model ?? null,
-              who.version ?? VERSION,
-              when,
-              when,
-            ),
-        );
-        return Number(query(db, "SELECT last_insert_rowid() AS id", (last) => last.get())?.id);
-      };
-      const opened = (action: TaskOutcome["action"], kind: TaskKind): TaskOutcome => ({
-        action,
-        id: insert(kind),
-        run: {
-          project: event.project,
-          task: event.task,
-          ...maybeKind(kind),
-          started: when,
-          age_s: 0,
-          note: event.note,
-        },
-      });
+      return Number(query(db, "SELECT last_insert_rowid() AS id", (last) => last.get())?.id);
+    };
+    const opened = (action: TaskOutcome["action"], kind: TaskKind): TaskOutcome => ({
+      action,
+      id: insert(kind),
+      run: {
+        project: event.project,
+        task: event.task,
+        ...maybeKind(kind),
+        started: when,
+        age_s: 0,
+        note: event.note,
+      },
+    });
 
-      if (openKind && event.kind && event.kind !== openKind && event.state !== "start") {
-        outcome = { action: "conflict" };
-        return;
-      }
-      if (event.state === "start") {
-        if (open) remove(open.id!);
-        const kind = event.kind ?? "work";
-        outcome = opened(open ? "restarted" : "opened", kind);
-      } else if (event.state === "drop") {
-        if (open) {
-          const started = String(open.started);
-          const kind = openKind ?? "work";
-          remove(open.id!);
-          outcome = {
-            action: "dropped",
-            id: Number(open.id),
-            run: {
-              project: event.project,
-              task: event.task,
-              ...maybeKind(kind),
-              started,
-              age_s: secondsBetween(started, now),
-              note: event.note ?? text(open.note),
-            },
-          };
-        }
-      } else if (event.state === "done") {
-        if (open) {
-          const started = String(open.started);
-          const took = secondsBetween(started, now);
-          const kind = openKind ?? "work";
-          query(
-            db,
-            "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ?, ended = ?, " +
-              "took_s = ? WHERE id = ?",
-            (update) =>
-              update.run(event.task, kind, event.note ?? null, when, when, took, open.id!),
-          );
-          const previous =
-            kind === "work"
-              ? query(
-                  db,
-                  "SELECT took_s FROM tasks WHERE project IS ? AND key = ? AND kind = 'work' AND ended IS NOT NULL AND id != ? ORDER BY ended DESC, id DESC LIMIT ?",
-                  (q) => q.all(project, key, open.id!, STAT_WINDOW).map((r) => Number(r.took_s)),
-                )
-              : [];
-          outcome = {
-            action: "finished",
-            id: Number(open.id),
-            run: {
-              project: event.project,
-              task: event.task,
-              ...maybeKind(kind),
-              started,
-              ended: when,
-              took_s: took,
-              prior_median_s: outlierBaseline(took, previous),
-              note: event.note ?? text(open.note),
-            },
-          };
-        }
-      } else if (open) {
-        // A check-in only continues a run. With nothing open it records nothing, so naming a
-        // task just to see what it took before never starts a clock.
+    if (openKind && event.kind && event.kind !== openKind && event.state !== "start") {
+      return { action: "conflict" };
+    }
+    if (event.state === "start") {
+      if (open) remove(open.id!);
+      const kind = event.kind ?? "work";
+      outcome = opened(open ? "restarted" : "opened", kind);
+    } else if (event.state === "drop") {
+      if (open) {
         const started = String(open.started);
         const kind = openKind ?? "work";
-        query(
-          db,
-          "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ? WHERE id = ?",
-          (update) => update.run(event.task, kind, event.note ?? null, when, open.id!),
-        );
+        remove(open.id!);
         outcome = {
-          action: "continued",
+          action: "dropped",
           id: Number(open.id),
           run: {
             project: event.project,
@@ -664,37 +658,94 @@ export class Store {
           },
         };
       }
+    } else if (event.state === "done") {
+      if (open) {
+        const started = String(open.started);
+        const took = secondsBetween(started, now);
+        const kind = openKind ?? "work";
+        query(
+          db,
+          "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ?, ended = ?, " +
+            "took_s = ? WHERE id = ?",
+          (update) => update.run(event.task, kind, event.note ?? null, when, when, took, open.id!),
+        );
+        const previous =
+          kind === "work"
+            ? query(
+                db,
+                "SELECT took_s FROM tasks WHERE device_id = ? AND project IS ? AND key = ? AND kind = 'work' AND ended IS NOT NULL AND id != ? ORDER BY ended DESC, id DESC LIMIT ?",
+                (q) =>
+                  q.all(device, project, key, open.id!, STAT_WINDOW).map((r) => Number(r.took_s)),
+              )
+            : [];
+        outcome = {
+          action: "finished",
+          id: Number(open.id),
+          run: {
+            project: event.project,
+            task: event.task,
+            ...maybeKind(kind),
+            started,
+            ended: when,
+            took_s: took,
+            prior_median_s: outlierBaseline(took, previous),
+            note: event.note ?? text(open.note),
+          },
+        };
+      }
+    } else if (open) {
+      // A check-in only continues a run. With nothing open it records nothing, so naming a
+      // task just to see what it took before never starts a clock.
+      const started = String(open.started);
+      const kind = openKind ?? "work";
+      query(
+        db,
+        "UPDATE tasks SET title = ?, kind = ?, note = COALESCE(?, note), updated = ? WHERE id = ?",
+        (update) => update.run(event.task, kind, event.note ?? null, when, open.id!),
+      );
+      outcome = {
+        action: "continued",
+        id: Number(open.id),
+        run: {
+          project: event.project,
+          task: event.task,
+          ...maybeKind(kind),
+          started,
+          age_s: secondsBetween(started, now),
+          note: event.note ?? text(open.note),
+        },
+      };
+    }
 
-      query(
-        db,
-        "DELETE FROM tasks WHERE ended IS NOT NULL AND id NOT IN " +
-          "(SELECT id FROM tasks WHERE ended IS NOT NULL ORDER BY ended DESC, id DESC LIMIT ?)",
-        (prune) => prune.run(keep),
-      );
-      query(
-        db,
-        "DELETE FROM tasks WHERE ended IS NULL AND id NOT IN " +
-          "(SELECT id FROM tasks WHERE ended IS NULL ORDER BY updated DESC, id DESC LIMIT ?)",
-        (prune) => prune.run(OPEN_MAX),
-      );
-    });
+    query(
+      db,
+      "DELETE FROM tasks WHERE ended IS NOT NULL AND id NOT IN " +
+        "(SELECT id FROM tasks WHERE ended IS NOT NULL ORDER BY ended DESC, id DESC LIMIT ?)",
+      (prune) => prune.run(keep),
+    );
+    query(
+      db,
+      "DELETE FROM tasks WHERE ended IS NULL AND id NOT IN " +
+        "(SELECT id FROM tasks WHERE ended IS NULL ORDER BY updated DESC, id DESC LIMIT ?)",
+      (prune) => prune.run(OPEN_MAX),
+    );
     return outcome;
   }
 
-  #finished(db: Database, project: string | undefined): TaskRow[] {
+  #finished(db: Database, project: string | undefined, device = "local"): TaskRow[] {
     const rows =
       project === undefined
         ? query(
             db,
-            `SELECT ${FINISHED_COLUMNS} FROM tasks WHERE ended IS NOT NULL ` +
+            `SELECT ${FINISHED_COLUMNS} FROM tasks WHERE device_id = ? AND ended IS NOT NULL ` +
               "ORDER BY ended DESC, id DESC",
-            (select) => select.all(),
+            (select) => select.all(device),
           )
         : query(
             db,
-            `SELECT ${FINISHED_COLUMNS} FROM tasks WHERE ended IS NOT NULL AND project = ? ` +
+            `SELECT ${FINISHED_COLUMNS} FROM tasks WHERE device_id = ? AND ended IS NOT NULL AND project = ? ` +
               "ORDER BY ended DESC, id DESC",
-            (select) => select.all(project),
+            (select) => select.all(device, project),
           );
     return rows.map(taskRow);
   }
@@ -719,13 +770,14 @@ export class Store {
       const ownRows = query(
         db,
         "SELECT project, title, kind, note, started, updated FROM tasks " +
-          "WHERE ended IS NULL AND owner = ? AND updated >= ? ORDER BY updated DESC, id DESC",
-        (select) => select.all(who.owner, expireCutoff),
+          "WHERE ended IS NULL AND owner = ? AND device_id = ? AND updated >= ? ORDER BY updated DESC, id DESC",
+        (select) => select.all(who.owner, who.device ?? "local", expireCutoff),
       );
       const freshOwn = ownRows.filter((row) => String(row.updated) >= staleCutoff);
       const staleOwnCount = ownRows.length - freshOwn.length;
       const open = freshOwn.slice(0, OPEN_SHOW).map(
         (row): TaskRun => ({
+          device_id: who.device,
           project: text(row.project),
           task: String(row.title),
           ...maybeKind(normalizeKind(text(row.kind))),
@@ -737,9 +789,9 @@ export class Store {
 
       const otherRows = query(
         db,
-        "SELECT project, title, kind, client, started, updated FROM tasks " +
-          "WHERE ended IS NULL AND owner != ? AND updated > ? ORDER BY updated DESC, id DESC",
-        (select) => select.all(who.owner, otherCutoff),
+        "SELECT project, title, kind, client, device_id, started, updated FROM tasks " +
+          "WHERE ended IS NULL AND (owner != ? OR device_id != ?) AND updated > ? ORDER BY updated DESC, id DESC",
+        (select) => select.all(who.owner, who.device ?? "local", otherCutoff),
       );
       const elsewhere = otherRows.slice(0, OTHER_SHOW).map(
         (row): TaskRun => ({
@@ -747,13 +799,14 @@ export class Store {
           task: String(row.title),
           ...maybeKind(normalizeKind(text(row.kind))),
           client: text(row.client),
+          ...(who.device ? { device_id: String(row.device_id) } : {}),
           updated_age_s: secondsBetween(String(row.updated), now),
           started: String(row.started),
           age_s: secondsBetween(String(row.started), now),
         }),
       );
 
-      const rows = this.#finished(db, project);
+      const rows = this.#finished(db, project, who.device);
       const workRows = rows.filter((row) => row.kind === "work");
       const milestoneRows = rows.filter((row) => row.kind === "milestone");
       const workGroups = groupRuns(workRows);
@@ -761,6 +814,7 @@ export class Store {
       const shown = rows.filter((row) => row.id !== focus?.skip).slice(0, Math.max(0, show));
       const recent = shown.map((row): TaskRun => {
         const run: TaskRun = {
+          device_id: who.device,
           project: row.project,
           task: row.task,
           ...maybeKind(row.kind),
@@ -824,9 +878,10 @@ export class Store {
     match: string | undefined,
     limit: number,
     kindFilter: TaskKindFilter = "all",
+    device?: string,
   ): WalltimeReport {
     const needle = match ? taskKey(match) : undefined;
-    const rows = this.#use((db) => this.#finished(db, undefined)).filter(
+    const rows = this.#use((db) => this.#finished(db, undefined, device)).filter(
       (row) =>
         (!needle || row.key.includes(needle)) && (kindFilter === "all" || row.kind === kindFilter),
     );
@@ -848,8 +903,10 @@ export class Store {
               note: latest.note,
             }
           : statOf(runs);
+      if (device) summary.device_id = device;
       if (needle && budget > 0) {
         summary.list = runs.slice(0, budget).map((row, index) => ({
+          device_id: device,
           prior_median_s: row.kind === "work" ? priorMedian(runs, index) : undefined,
           started: row.started,
           ended: row.ended,
@@ -879,6 +936,7 @@ export class Store {
       others.sort((a, b) => b.tasks - a.tasks || a.project.localeCompare(b.project));
     }
     return {
+      device_id: device,
       project,
       match: needle,
       kind: kindFilter === "all" ? undefined : kindFilter,
@@ -986,7 +1044,7 @@ export class Store {
           ? []
           : query(
               db,
-              `SELECT id, project, key, title, ${taskCols.has("kind") ? "kind" : "'work' AS kind"}, updated, ended, took_s FROM tasks ORDER BY ended DESC, id DESC`,
+              `SELECT id, project, key, title, ${taskCols.has("device_id") ? "device_id" : "'local' AS device_id"}, ${taskCols.has("kind") ? "kind" : "'work' AS kind"}, updated, ended, took_s FROM tasks ORDER BY ended DESC, id DESC`,
               (s) => s.all(),
             );
       let finished = 0;
@@ -1007,6 +1065,7 @@ export class Store {
           finished++;
           if (kind === "work") {
             finishedWork.push({
+              device_id: String(row.device_id),
               project: text(row.project),
               key: String(row.key),
               task: String(row.title),
@@ -1062,6 +1121,72 @@ export class Store {
     } finally {
       db.close();
     }
+  }
+
+  ensureCoordinator(label: string): void {
+    this.#write((db) =>
+      query(
+        db,
+        "INSERT INTO devices(id,label) VALUES('local',?) ON CONFLICT(id) DO UPDATE SET label=excluded.label",
+        (q) => q.run(label),
+      ),
+    );
+  }
+
+  inviteDevice(id: string, label: string, digest: string, expires: number): void {
+    this.#write((db) =>
+      query(
+        db,
+        "INSERT INTO devices(id,label,invitation,expires) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, invitation=excluded.invitation, expires=excluded.expires",
+        (q) => q.run(id, label, digest, expires),
+      ),
+    );
+  }
+  redeemDevice(invitation: string, digest: string, now: number) {
+    let device: { id: string; label: string } | undefined;
+    this.#write((db) => {
+      const row = query(db, "SELECT id,label FROM devices WHERE invitation=? AND expires>?", (q) =>
+        q.get(invitation, now),
+      );
+      if (!row) return;
+      query(db, "UPDATE devices SET credential=?,invitation=NULL,expires=NULL WHERE id=?", (q) =>
+        q.run(digest, row.id!),
+      );
+      device = { id: String(row.id), label: String(row.label) };
+    });
+    return device;
+  }
+  revokeDevice(id: string): void {
+    this.#write((db) =>
+      query(db, "UPDATE devices SET credential=NULL,invitation=NULL,expires=NULL WHERE id=?", (q) =>
+        q.run(id),
+      ),
+    );
+  }
+  deviceForCredential(digest: string) {
+    return this.#use((db) => {
+      const row = query(db, "SELECT id,label FROM devices WHERE credential=?", (q) =>
+        q.get(digest),
+      );
+      return row ? { id: String(row.id), label: String(row.label) } : undefined;
+    });
+  }
+  observeDevice(id: string, sample: string, now: number): void {
+    this.#write((db) =>
+      query(db, "UPDATE devices SET sample=?,seen=? WHERE id=?", (q) => q.run(sample, now, id)),
+    );
+  }
+  deviceInventory() {
+    return this.#use((db) =>
+      query(db, "SELECT id,label,sample,seen FROM devices ORDER BY label", (q) => q.all()).map(
+        (row) => ({
+          id: String(row.id),
+          label: String(row.label),
+          sample: text(row.sample),
+          seen: row.seen === null ? undefined : Number(row.seen),
+        }),
+      ),
+    );
   }
 
   // ---------------------------------------------------------------- remotes
