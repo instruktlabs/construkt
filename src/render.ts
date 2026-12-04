@@ -26,7 +26,7 @@ import { groupId, taskKey } from "./walltime.ts";
 
 export const SETUP_LINE =
   "setup: not configured yet - discover finds this user's other machines and storage, " +
-  "and config_set writes what they approve";
+  "and config_set (CLI: construkt config set) saves approved changes";
 
 /** In a machine made for one session, setting up here would be lost; say how to keep it. */
 export const EPHEMERAL_SETUP_LINE =

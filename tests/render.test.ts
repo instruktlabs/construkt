@@ -303,7 +303,7 @@ test("unconfigured snapshot says setup is available", () => {
   const text = renderText(
     snap({ env: env({ name: "box" }), user: { name: "", notes: "" }, configured: false }),
   );
-  expect(text.endsWith("config_set writes what they approve")).toBe(true);
+  expect(text.endsWith("config_set (CLI: construkt config set) saves approved changes")).toBe(true);
   expect(text).toContain("setup: not configured yet");
   expect(text).not.toContain("user:");
 });
