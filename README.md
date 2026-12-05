@@ -7,8 +7,8 @@
 **Your coding agent doesn't know where it's running, so it guesses.** construkt
 is an MCP server that answers in one tool call: which machine this is, how busy
 it is, whether the GPU and disks have room, which other machines and storage it
-can reach, who it works for, what time it is, and how long this build took last
-time.
+can reach, who it works for, what time it is, and how long tasks like this one
+have taken here.
 
 ![One orient call answers the questions an agent would otherwise guess at](docs/images/construkt-hook.png)
 
@@ -73,8 +73,9 @@ walltime: construkt - 9 tasks clocked by agents, times are rough
 - **Never scans your network.** Other machines and storage are opt-in: it reads
   your ssh config, Tailscale and rclone only when asked, contacts only what you
   approve, and installs nothing on a remote.
-- **Remembers how long work takes.** Agents can clock a build or test run, so the
-  next session knows it took 12 minutes here last time.
+- **Remembers how long tasks take.** Agents clock each development task, from
+  pickup to verified finish, so the next session knows what a bug fix of this
+  kind took here. The times are rough and agent-clocked.
 - **Small and fast.** One bundled file with no runtime dependencies, answering
   its first request about 0.2 s after `bunx` starts it.
 
