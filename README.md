@@ -4,11 +4,25 @@
 [![npm](https://img.shields.io/npm/v/@instruktlabs/construkt)](https://www.npmjs.com/package/@instruktlabs/construkt)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/instruktlabs/construkt/blob/main/LICENSE)
 
-An MCP server that tells an agent where it is running: which machine, how loaded
-it is, which other machines and storage it can reach, who it works for, and what
-time it is.
+**Your coding agent doesn't know where it's running, so it guesses.** construkt
+is an MCP server that answers in one tool call: which machine this is, how busy
+it is, whether the GPU and disks have room, which other machines and storage it
+can reach, who it works for, what time it is, and how long this build took last
+time.
 
-One tool call, `orient`, returns that snapshot in the same shape in every harness.
+![One orient call answers the questions an agent would otherwise guess at](docs/images/construkt-hook.png)
+
+Try it without installing anything:
+
+```
+bunx @instruktlabs/construkt orient
+```
+
+(or `npx -y @instruktlabs/construkt orient` with Node). To give it to your agent,
+`bunx @instruktlabs/construkt install claude-code`, or `codex`, `cursor`,
+`opencode` and [more](#install-into-a-harness).
+
+`orient` returns this snapshot, in the same shape in every harness:
 
 ```
 orient - Sat 2026-11-28 11:42:07 EST (UTC-05:00)
@@ -44,6 +58,25 @@ walltime: construkt - 9 tasks clocked by agents, times are rough
   known: bug fix (31m, 3x), dependency bump (12m, 4x)
   more: call walltime to browse all 9 tasks
 ```
+
+## What makes it different
+
+- **One call, the same answer everywhere.** The same plain-text snapshot in Claude Code, Codex,
+  Cursor, OpenCode, Antigravity and Cline, each run against the real harness
+  ([harness matrix](docs/harness-matrix.md)), with installers for Gemini CLI and
+  VS Code too.
+- **Knows when it's in a box.** Inside a container it reads the cgroup limits, so
+  an agent sees the 2 CPUs it may use, not the host's 8. In Claude Code cloud
+  sessions, Copilot's and Cursor's cloud agents and GitHub Actions it says so,
+  and that a config written there will not last.
+- **Never guesses.** A value it cannot measure is left out with the reason.
+- **Never scans your network.** Other machines and storage are opt-in: it reads
+  your ssh config, Tailscale and rclone only when asked, contacts only what you
+  approve, and installs nothing on a remote.
+- **Remembers how long work takes.** Agents can clock a build or test run, so the
+  next session knows it took 12 minutes here last time.
+- **Small and fast.** One bundled file with no runtime dependencies, answering
+  its first request about 0.2 s after `bunx` starts it.
 
 ## Why
 
@@ -99,7 +132,9 @@ been run live yet; organic field observations are recorded in
 bunx @instruktlabs/construkt install claude-code
 ```
 
-or `npx -y @instruktlabs/construkt install claude-code` with Node. That registers
+or `npx -y @instruktlabs/construkt install claude-code` with Node. Then ask your
+agent to "set up construkt" if you want it to know your other machines and
+storage ([Setting it up](#setting-it-up)). The install registers
 the server with the harness (other harnesses below), and the harness then starts
 it from the npm package, [`@instruktlabs/construkt`](https://www.npmjs.com/package/@instruktlabs/construkt),
 by itself.
