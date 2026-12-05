@@ -92,14 +92,15 @@ begins and `state: "done"` when it finishes (`state: "drop"` discards a run that
 should not count):
 
 - **What to clock:** a development task from pickup to verified finish (a feature,
-  fix, refactor, investigation or review). Name the task, not a command; do not
+  fix, refactor, investigation or review). Name what is being built or fixed,
+  specifically (`"fix history upgrade dropping timings"`, `"add device pairing to
+  the coordinator"`), not a command or a vague label like `"bug fix"`. Do not
   clock individual test, build or lint runs unless the user asks for that.
-- **`kind: "work"` (default):** a recurring kind of task (such as `"bug fix"` or
-  `"dependency bump"`). Reuse exact names — check the `known:` line in `orient`
-  first — so medians actually accumulate.
-- **`kind: "milestone"`:** a one-off task (such as `"auth refactor"`), session, turn,
-  or subagent summary. Tracked with elapsed wall time and notes without polluting
-  recurring `"work"` medians.
+- **`kind: "milestone"`:** a specific one-off task, session, turn, or subagent
+  summary. Tracked with elapsed wall time and notes, kept apart from medians.
+- **`kind: "work"` (default):** a workflow you really repeat under one name (such
+  as `"weekly dependency bump"`). Reuse exact names — check the `known:` line in
+  `orient` first — so medians accumulate.
 - Notes are one line up to 240 characters (trimmed on a word boundary if longer).
   Keep personal details, secrets and sensitive text out of task names and notes.
 - If the section names the wrong project, pass `project`. Use the `walltime` tool

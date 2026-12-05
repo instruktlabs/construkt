@@ -52,10 +52,10 @@ history: 3 calls in the last 24h
   prev: 2026-11-27 23:40 EST from codex
 
 walltime: construkt - 9 tasks clocked by agents, times are rough
-  now: auth refactor [milestone] - started 2026-11-28 11:38 EST (42m ago) - routes moved, tests pending
+  now: split auth middleware out of the routes [milestone] - started 2026-11-28 11:38 EST (42m ago) - routes moved, tests pending
   elsewhere: sample-app/build (codex, updated 18m ago)
-  past: bug fix - 38m, done 2026-11-28 09:14 EST (median 31m of 3 runs)
-  known: bug fix (31m, 3x), dependency bump (12m, 4x)
+  past: fix SSH probe timeout in remotes [milestone] - 38m, done 2026-11-28 09:14 EST
+  known: weekly dependency bump (12m, 4x)
   more: call walltime to browse all 9 tasks
 ```
 
@@ -73,9 +73,9 @@ walltime: construkt - 9 tasks clocked by agents, times are rough
 - **Never scans your network.** Other machines and storage are opt-in: it reads
   your ssh config, Tailscale and rclone only when asked, contacts only what you
   approve, and installs nothing on a remote.
-- **Remembers how long tasks take.** Agents clock each development task, from
-  pickup to verified finish, so the next session knows what a bug fix of this
-  kind took here. The times are rough and agent-clocked.
+- **Remembers how long tasks take.** Agents clock each development task by
+  what is being built or fixed, from pickup to verified finish, so you can see
+  what each piece of work took here. The times are rough and agent-clocked.
 - **Small and fast.** One bundled file with no runtime dependencies, answering
   its first request about 0.2 s after `bunx` starts it.
 
@@ -103,10 +103,10 @@ Informed by five days of real multi-harness usage ([docs/harness-matrix.md](docs
 - **Temporal grounding on long runs.** Multi-hour autonomous sessions lose track
   of wall time. Checking in with `orient` anchors local date, time, timezone and
   exact elapsed duration since a task began, without calling shell commands.
-- **Empirical workflow medians.** When agents reuse short, canonical names for
-  recurring kinds of development task (`kind: "work"`, e.g. `"bug fix"` or
-  `"dependency bump"`), construkt tracks medians and spreads across harnesses on
-  the same machine, and keeps one-off tasks separate (`kind: "milestone"`).
+- **Empirical workflow medians.** When agents reuse one name for a workflow they
+  really repeat (`kind: "work"`, e.g. `"weekly dependency bump"`), construkt tracks
+  medians and spreads across harnesses on the same machine, and keeps specific
+  one-off tasks separate (`kind: "milestone"`).
 - **Benchmarking hygiene.** Record the machine, GPU VRAM and live load alongside
   timing numbers — or hold off when a sibling session is already pegging the CPU.
 
@@ -188,21 +188,22 @@ An agent has no sense of how long it has been working, or of how long a task lik
 this took the last time. When it calls `orient` as a development task (a feature,
 fix, refactor, investigation or review) is picked up and again when it is finished
 and verified, naming it each time, construkt keeps the times. The unit is the task
-from pickup to verified finish, not the individual test, build or lint runs inside
-it; agents are told not to clock those unless you ask:
+from pickup to verified finish, named for what is being built or fixed, not the
+individual test, build or lint runs inside it; agents are told not to clock those
+unless you ask:
 
 ```
-orient({task: "bug fix", state: "start", note: "reproducing", sections: ["time"]})
-orient({task: "bug fix", note: "fix written, running checks", sections: ["time"]})   # a check-in
-orient({task: "bug fix", state: "done", sections: ["time"]})
-orient({task: "auth refactor sprint", kind: "milestone", state: "start", sections: ["walltime"]})
+orient({task: "fix SSH probe timeout in remotes", kind: "milestone", state: "start", note: "reproducing", sections: ["time"]})
+orient({task: "fix SSH probe timeout in remotes", note: "fix written, running checks", sections: ["time"]})   # a check-in
+orient({task: "fix SSH probe timeout in remotes", state: "done", sections: ["time"]})
+orient({task: "weekly dependency bump", state: "start", sections: ["walltime"]})   # a repeated workflow: default kind "work"
 ```
 
-- **Two kinds (`work` vs `milestone`).** The default `kind: "work"` is for
-  a recurring kind of development task (`"bug fix"`, `"dependency bump"`, `"review pass"`);
-  reuse exact short names so medians accumulate. Use `kind: "milestone"` for
-  a one-off task, turn, session or subagent summary so it records elapsed wall time
-  and notes without polluting repeatable `"work"` medians. On `done`, check-in
+- **Two kinds (`milestone` vs `work`).** Name a task for what is being built or
+  fixed, and use `kind: "milestone"`: it records elapsed wall time and notes for
+  that specific task, turn, session or subagent summary. The default `kind: "work"`
+  is for a workflow really repeated under one name (`"weekly dependency bump"`);
+  reuse the exact name so medians accumulate. On `done`, check-in
   or `drop`, the run inherits its starting kind. A conflicting kind leaves it open and reports the conflict.
 - **The walltime section** shows up to 5 of the caller's fresh (`<= 24h`) open
   tasks (with `and N more open` beyond that), a compact `stale:` count for open

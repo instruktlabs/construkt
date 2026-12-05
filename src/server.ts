@@ -39,7 +39,7 @@ export const INSTRUCTIONS =
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
   "is not configured, offer to set it up with discover and config_set. Clock each " +
   "development task (feature, fix, refactor, review) with orient task, state start " +
-  "then done. Name the task, not a command; skip individual test or build runs.";
+  "then done. Name what is being built or fixed; skip test and build runs.";
 
 export const ORIENT_DESCRIPTION =
   "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks with " +
@@ -47,8 +47,9 @@ export const ORIENT_DESCRIPTION =
   "date/time/timezone, and active or past task wall times (including fresh tasks in other " +
   "sessions). Pass sections to narrow output; requesting storage without env includes local " +
   "disks. Pass task with state start then done (or drop) to clock a development task from " +
-  "pickup to verified finish, not an individual test or build command: default kind work " +
-  "tracks recurring kinds of task (medians), and kind milestone logs one-off tasks.";
+  "pickup to verified finish, not an individual test or build command. Name it for what " +
+  "is being built or fixed; kind milestone suits that, and kind work (default) is for a " +
+  "workflow you repeat under one name, which builds medians.";
 
 export const WALLTIME_DESCRIPTION =
   "Look up how long development tasks took on this machine, as clocked by agents via orient. " +
@@ -251,18 +252,20 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .optional()
           .describe(
             "A short name for the development task you are starting, checking on or finishing. " +
-              "Name the task, not a command: do not clock individual test, build or lint runs " +
-              'unless the user asks. For a recurring kind of task (default kind "work"), reuse a ' +
-              'short general name like "bug fix" or "dependency bump" (check the known: line). ' +
-              'For a one-off task use kind "milestone" and a specific name like "auth refactor". ' +
-              "Adds the walltime section.",
+              'Name what is being built or fixed, specifically, e.g. "fix history upgrade dropping ' +
+              'timings" or "add device pairing to the coordinator"; not a command, and do ' +
+              "not clock individual test, build or lint runs unless the user asks. Use " +
+              'kind "milestone" for such a task. Reuse one name (kind "work", the default) only ' +
+              'for a workflow you really repeat, like "weekly dependency bump" (see the ' +
+              "known: line). Adds the walltime section.",
           ),
         kind: z
           .enum(["work", "milestone"])
           .optional()
           .describe(
-            '"work" (default) for a recurring kind of development task, grouped into medians, or ' +
-              '"milestone" for a one-off task or session summary kept separate from medians.',
+            '"milestone" for a specific one-off development task (what you are building or ' +
+              'fixing), kept separate from medians; "work" (default) for a workflow repeated ' +
+              "under one name, grouped into medians.",
           ),
         state: z
           .enum(["start", "done", "drop"])
