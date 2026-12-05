@@ -4,11 +4,25 @@
 [![npm](https://img.shields.io/npm/v/@instruktlabs/construkt)](https://www.npmjs.com/package/@instruktlabs/construkt)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/instruktlabs/construkt/blob/main/LICENSE)
 
-An MCP server that tells an agent where it is running: which machine, how loaded
-it is, which other machines and storage it can reach, who it works for, and what
-time it is.
+**Your coding agent doesn't know where it's running, so it guesses.** construkt
+is an MCP server that answers in one tool call: which machine this is, how busy
+it is, whether the GPU and disks have room, which other machines and storage it
+can reach, who it works for, what time it is, and how long tasks like this one
+have taken here.
 
-One tool call, `orient`, returns that snapshot in the same shape in every harness.
+![One orient call answers the questions an agent would otherwise guess at](docs/images/construkt-hook.png)
+
+Try it without installing anything:
+
+```
+bunx @instruktlabs/construkt orient
+```
+
+(or `npx -y @instruktlabs/construkt orient` with Node). To give it to your agent,
+`bunx @instruktlabs/construkt install claude-code`, or `codex`, `cursor`,
+`opencode` and [more](#install-into-a-harness).
+
+`orient` returns this snapshot, in the same shape in every harness:
 
 ```
 orient - Sat 2026-11-28 11:42:07 EST (UTC-05:00)
@@ -38,12 +52,33 @@ history: 3 calls in the last 24h
   prev: 2026-11-27 23:40 EST from codex
 
 walltime: construkt - 9 tasks clocked by agents, times are rough
-  now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
+  now: split auth middleware out of the routes [milestone] - started 2026-11-28 11:38 EST (42m ago) - routes moved, tests pending
   elsewhere: sample-app/build (codex, updated 18m ago)
-  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)
-  known: test suite (4m, 6x), lint (1m, 4x)
+  past: fix SSH probe timeout in remotes [milestone] - 38m, done 2026-11-28 09:14 EST
+  known: test suite (4m, 6x), weekly dependency bump (12m, 4x)
   more: call walltime to browse all 9 tasks
 ```
+
+## What makes it different
+
+- **One call, the same answer everywhere.** The same plain-text snapshot in Claude Code, Codex,
+  Cursor, OpenCode, Antigravity and Cline, each run against the real harness
+  ([harness matrix](docs/harness-matrix.md)), with installers for Gemini CLI and
+  VS Code too.
+- **Knows when it's in a box.** Inside a container it reads the cgroup limits, so
+  an agent sees the 2 CPUs it may use, not the host's 8. In Claude Code cloud
+  sessions, Copilot's and Cursor's cloud agents and GitHub Actions it says so,
+  and that a config written there will not last.
+- **Never guesses.** A value it cannot measure is left out with the reason.
+- **Never scans your network.** Other machines and storage are opt-in: it reads
+  your ssh config, Tailscale and rclone only when asked, contacts only what you
+  approve, and installs nothing on a remote.
+- **Remembers how long tasks take.** Agents clock each development task by
+  what is being built or fixed, from pickup to verified finish, and can time
+  repeated workflows like a test suite or build, so you can see what work took
+  here. The times are rough and agent-clocked.
+- **Small and fast.** One bundled file with no runtime dependencies, answering
+  its first request about 0.2 s after `bunx` starts it.
 
 ## Why
 
@@ -69,10 +104,10 @@ Informed by five days of real multi-harness usage ([docs/harness-matrix.md](docs
 - **Temporal grounding on long runs.** Multi-hour autonomous sessions lose track
   of wall time. Checking in with `orient` anchors local date, time, timezone and
   exact elapsed duration since a task began, without calling shell commands.
-- **Empirical workflow medians.** When agents reuse short, canonical names for
-  repeatable commands (`kind: "work"`, e.g. `"hub run"` or `"test suite"`),
-  construkt tracks medians and spreads across harnesses on the same machine, and
-  keeps one-off session notes separate (`kind: "milestone"`).
+- **Empirical workflow medians.** When agents reuse one name for a workflow they
+  repeat (`kind: "work"`, e.g. `"test suite"` or `"weekly dependency bump"`), construkt tracks
+  medians and spreads across harnesses on the same machine, and keeps specific
+  one-off tasks separate (`kind: "milestone"`).
 - **Benchmarking hygiene.** Record the machine, GPU VRAM and live load alongside
   timing numbers — or hold off when a sibling session is already pegging the CPU.
 
@@ -99,7 +134,9 @@ been run live yet; organic field observations are recorded in
 bunx @instruktlabs/construkt install claude-code
 ```
 
-or `npx -y @instruktlabs/construkt install claude-code` with Node. That registers
+or `npx -y @instruktlabs/construkt install claude-code` with Node. Then ask your
+agent to "set up construkt" if you want it to know your other machines and
+storage ([Setting it up](#setting-it-up)). The install registers
 the server with the harness (other harnesses below), and the harness then starts
 it from the npm package, [`@instruktlabs/construkt`](https://www.npmjs.com/package/@instruktlabs/construkt),
 by itself.
@@ -148,22 +185,26 @@ is shown.
 
 ### Clocking work
 
-An agent has no sense of how long it has been working, or of how long a build
-took the last time. When it calls `orient` as a task or workflow starts and
-again when it ends, naming it each time, construkt keeps the times:
+An agent has no sense of how long it has been working, or of how long a task like
+this took the last time. When it calls `orient` as a development task (a feature,
+fix, refactor, investigation or review) is picked up and again when it is finished
+and verified, naming it each time, construkt keeps the times. The unit is the task
+from pickup to verified finish, named for what is being built or fixed. Timing a
+repeated workflow such as a test suite or a build works the same way, and tells an
+agent what to expect from this machine:
 
 ```
-orient({task: "release build", state: "start", note: "compiling", sections: ["time"]})
-orient({task: "release build", note: "packaging", sections: ["time"]})   # a check-in
-orient({task: "release build", state: "done", sections: ["time"]})
-orient({task: "auth refactor sprint", kind: "milestone", state: "start", sections: ["walltime"]})
+orient({task: "fix SSH probe timeout in remotes", kind: "milestone", state: "start", note: "reproducing", sections: ["time"]})
+orient({task: "fix SSH probe timeout in remotes", note: "fix written, running checks", sections: ["time"]})   # a check-in
+orient({task: "fix SSH probe timeout in remotes", state: "done", sections: ["time"]})
+orient({task: "weekly dependency bump", state: "start", sections: ["walltime"]})   # a repeated workflow: default kind "work"
 ```
 
-- **Two kinds (`work` vs `milestone`).** The default `kind: "work"` is for
-  repeatable commands and workflows (`"test suite"`, `"hub run"`, `"release build"`);
-  reuse exact short names so medians accumulate. Use `kind: "milestone"` for
-  one-off turn, session or subagent summaries so they record elapsed wall time
-  and notes without polluting repeatable `"work"` medians. On `done`, check-in
+- **Two kinds (`milestone` vs `work`).** Name a task for what is being built or
+  fixed, and use `kind: "milestone"`: it records elapsed wall time and notes for
+  that specific task, turn, session or subagent summary. The default `kind: "work"`
+  is for a workflow repeated under one name (`"test suite"`, `"release build"`,
+  `"weekly dependency bump"`); reuse the exact name so medians accumulate. On `done`, check-in
   or `drop`, the run inherits its starting kind. A conflicting kind leaves it open and reports the conflict.
 - **The walltime section** shows up to 5 of the caller's fresh (`<= 24h`) open
   tasks (with `and N more open` beyond that), a compact `stale:` count for open
@@ -288,7 +329,7 @@ or `npx -y @instruktlabs/construkt`, or put it on `PATH` with
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot
                  [--fresh] [--detail]      re-check now; the long form
-                 [--task <name>]           clock a task: --kind work|milestone,
+                 [--task <name>]           clock a dev task: --kind work|milestone,
                                            --state start|done|drop, --note <text>,
                                            --project <name>
 construkt walltime [task] [--project all]  what clocked tasks took; with a name, each run

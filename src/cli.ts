@@ -37,8 +37,8 @@ commands:
               -f, --format <fmt>     text (default) or json
               --fresh                re-check hosts and storage instead of using kept answers
               --detail               every disk with free space, each host and target in full
-              --task <name>          the task or workflow to clock: start, check in on, finish
-              --kind <kind>          work (default, repeatable medians) or milestone (one-off)
+              --task <name>          the development task to clock: start, check in on, finish
+              --kind <kind>          milestone (a specific task) or work (default, a repeated workflow)
               --state <state>        start, done or drop (default: check in)
               --note <text>          one line (up to 240 chars) on status or drop reason
               --project <name>       file the task under this project, not the detected one
