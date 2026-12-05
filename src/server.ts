@@ -37,23 +37,24 @@ export const TRIGGER_SKILL = "construkt-orient";
 export const INSTRUCTIONS =
   "construkt tells you where you are running. Call orient at the start of a session " +
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
-  "is not configured, offer to set it up with discover and config_set. Clock longer " +
-  "work by passing task to orient (state start, then done): use short reusable names " +
-  "for repeatable workflows (default kind work) and kind milestone for one-off tasks.";
+  "is not configured, offer to set it up with discover and config_set. Clock each " +
+  "development task (feature, fix, refactor, review) with orient task, state start " +
+  "then done. Name the task, not a command; skip individual test or build runs.";
 
 export const ORIENT_DESCRIPTION =
   "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks with " +
   "free space), its live load, reachable SSH hosts and cloud storage, who you work for, local " +
   "date/time/timezone, and active or past task wall times (including fresh tasks in other " +
   "sessions). Pass sections to narrow output; requesting storage without env includes local " +
-  "disks. Pass task with state start then done (or drop) to clock work: default kind work " +
-  "tracks repeatable command medians, and kind milestone logs one-off turn/session summaries.";
+  "disks. Pass task with state start then done (or drop) to clock a development task from " +
+  "pickup to verified finish, not an individual test or build command: default kind work " +
+  "tracks recurring kinds of task (medians), and kind milestone logs one-off tasks.";
 
 export const WALLTIME_DESCRIPTION =
-  "Look up how long tasks took on this machine, as clocked by agents via orient. With no " +
-  "arguments it lists work medians and milestone durations in the current project; task narrows to " +
-  "names containing that text and lists each run; kind filters repeatable work vs one-off " +
-  "milestones. Times are rough: they run from one orient call to the next.";
+  "Look up how long development tasks took on this machine, as clocked by agents via orient. " +
+  "With no arguments it lists work medians and milestone durations in the current project; " +
+  "task narrows to names containing that text and lists each run; kind filters recurring " +
+  "work vs one-off milestones. Times are rough: they run from one orient call to the next.";
 
 const DISCOVER_DESCRIPTION =
   "Find or test hosts and cloud storage to add to the construkt config. With no arguments it " +
@@ -249,16 +250,19 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .string()
           .optional()
           .describe(
-            "A short name for the task or workflow you are starting, checking on or finishing. " +
-              'For repeatable work (default kind "work"), reuse short general names like ' +
-              '"test suite" or "release build" (check the known: line). Adds the walltime section.',
+            "A short name for the development task you are starting, checking on or finishing. " +
+              "Name the task, not a command: do not clock individual test, build or lint runs " +
+              'unless the user asks. For a recurring kind of task (default kind "work"), reuse a ' +
+              'short general name like "bug fix" or "dependency bump" (check the known: line). ' +
+              'For a one-off task use kind "milestone" and a specific name like "auth refactor". ' +
+              "Adds the walltime section.",
           ),
         kind: z
           .enum(["work", "milestone"])
           .optional()
           .describe(
-            '"work" (default) for repeatable commands/workflows grouped into medians, or ' +
-              '"milestone" for one-off session/turn summaries kept separate from medians.',
+            '"work" (default) for a recurring kind of development task, grouped into medians, or ' +
+              '"milestone" for a one-off task or session summary kept separate from medians.',
           ),
         state: z
           .enum(["start", "done", "drop"])

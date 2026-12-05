@@ -38,10 +38,10 @@ history: 3 calls in the last 24h
   prev: 2026-11-27 23:40 EST from codex
 
 walltime: construkt - 9 tasks clocked by agents, times are rough
-  now: check - started 2026-11-28 11:38 EST (4m ago) - tests running
+  now: auth refactor [milestone] - started 2026-11-28 11:38 EST (42m ago) - routes moved, tests pending
   elsewhere: sample-app/build (codex, updated 18m ago)
-  past: release build - 12m, done 2026-11-28 09:14 EST (median 11m of 2 runs)
-  known: test suite (4m, 6x), lint (1m, 4x)
+  past: bug fix - 38m, done 2026-11-28 09:14 EST (median 31m of 3 runs)
+  known: bug fix (31m, 3x), dependency bump (12m, 4x)
   more: call walltime to browse all 9 tasks
 ```
 
@@ -70,9 +70,9 @@ Informed by five days of real multi-harness usage ([docs/harness-matrix.md](docs
   of wall time. Checking in with `orient` anchors local date, time, timezone and
   exact elapsed duration since a task began, without calling shell commands.
 - **Empirical workflow medians.** When agents reuse short, canonical names for
-  repeatable commands (`kind: "work"`, e.g. `"hub run"` or `"test suite"`),
-  construkt tracks medians and spreads across harnesses on the same machine, and
-  keeps one-off session notes separate (`kind: "milestone"`).
+  recurring kinds of development task (`kind: "work"`, e.g. `"bug fix"` or
+  `"dependency bump"`), construkt tracks medians and spreads across harnesses on
+  the same machine, and keeps one-off tasks separate (`kind: "milestone"`).
 - **Benchmarking hygiene.** Record the machine, GPU VRAM and live load alongside
   timing numbers — or hold off when a sibling session is already pegging the CPU.
 
@@ -148,21 +148,24 @@ is shown.
 
 ### Clocking work
 
-An agent has no sense of how long it has been working, or of how long a build
-took the last time. When it calls `orient` as a task or workflow starts and
-again when it ends, naming it each time, construkt keeps the times:
+An agent has no sense of how long it has been working, or of how long a task like
+this took the last time. When it calls `orient` as a development task (a feature,
+fix, refactor, investigation or review) is picked up and again when it is finished
+and verified, naming it each time, construkt keeps the times. The unit is the task
+from pickup to verified finish, not the individual test, build or lint runs inside
+it; agents are told not to clock those unless you ask:
 
 ```
-orient({task: "release build", state: "start", note: "compiling", sections: ["time"]})
-orient({task: "release build", note: "packaging", sections: ["time"]})   # a check-in
-orient({task: "release build", state: "done", sections: ["time"]})
+orient({task: "bug fix", state: "start", note: "reproducing", sections: ["time"]})
+orient({task: "bug fix", note: "fix written, running checks", sections: ["time"]})   # a check-in
+orient({task: "bug fix", state: "done", sections: ["time"]})
 orient({task: "auth refactor sprint", kind: "milestone", state: "start", sections: ["walltime"]})
 ```
 
 - **Two kinds (`work` vs `milestone`).** The default `kind: "work"` is for
-  repeatable commands and workflows (`"test suite"`, `"hub run"`, `"release build"`);
+  a recurring kind of development task (`"bug fix"`, `"dependency bump"`, `"review pass"`);
   reuse exact short names so medians accumulate. Use `kind: "milestone"` for
-  one-off turn, session or subagent summaries so they record elapsed wall time
+  a one-off task, turn, session or subagent summary so it records elapsed wall time
   and notes without polluting repeatable `"work"` medians. On `done`, check-in
   or `drop`, the run inherits its starting kind. A conflicting kind leaves it open and reports the conflict.
 - **The walltime section** shows up to 5 of the caller's fresh (`<= 24h`) open
@@ -288,7 +291,7 @@ or `npx -y @instruktlabs/construkt`, or put it on `PATH` with
 ```
 construkt orient [-s time,env] [-f json]   print the snapshot
                  [--fresh] [--detail]      re-check now; the long form
-                 [--task <name>]           clock a task: --kind work|milestone,
+                 [--task <name>]           clock a dev task: --kind work|milestone,
                                            --state start|done|drop, --note <text>,
                                            --project <name>
 construkt walltime [task] [--project all]  what clocked tasks took; with a name, each run

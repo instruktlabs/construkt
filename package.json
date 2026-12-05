@@ -1,6 +1,6 @@
 {
   "name": "@instruktlabs/construkt",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "MCP server that gives coding agents live machine, multi-host, clock, and task wall-time awareness.",
   "keywords": [
     "mcp",
