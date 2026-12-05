@@ -39,7 +39,8 @@ export const INSTRUCTIONS =
   "and before compute-heavy or time-sensitive work. If orient reports that the server " +
   "is not configured, offer to set it up with discover and config_set. Clock each " +
   "development task (feature, fix, refactor, review) with orient task, state start " +
-  "then done. Name what is being built or fixed; skip test and build runs.";
+  "then done, named for what is being built or fixed. Timing a test suite or build is " +
+  "fine too, as work.";
 
 export const ORIENT_DESCRIPTION =
   "Get your bearings. Returns the machine you are running on (OS, CPU, RAM, GPU, disks with " +
@@ -47,9 +48,9 @@ export const ORIENT_DESCRIPTION =
   "date/time/timezone, and active or past task wall times (including fresh tasks in other " +
   "sessions). Pass sections to narrow output; requesting storage without env includes local " +
   "disks. Pass task with state start then done (or drop) to clock a development task from " +
-  "pickup to verified finish, not an individual test or build command. Name it for what " +
-  "is being built or fixed; kind milestone suits that, and kind work (default) is for a " +
-  "workflow you repeat under one name, which builds medians.";
+  "pickup to verified finish, named for what is being built or fixed (kind milestone). " +
+  "Repeated workflows such as a test suite or build also fit, under one reused name " +
+  "(kind work, the default), which builds medians.";
 
 export const WALLTIME_DESCRIPTION =
   "Look up how long development tasks took on this machine, as clocked by agents via orient. " +
@@ -253,11 +254,10 @@ export function buildServer(parts: ServerParts = {}): McpServer {
           .describe(
             "A short name for the development task you are starting, checking on or finishing. " +
               'Name what is being built or fixed, specifically, e.g. "fix history upgrade dropping ' +
-              'timings" or "add device pairing to the coordinator"; not a command, and do ' +
-              "not clock individual test, build or lint runs unless the user asks. Use " +
-              'kind "milestone" for such a task. Reuse one name (kind "work", the default) only ' +
-              'for a workflow you really repeat, like "weekly dependency bump" (see the ' +
-              "known: line). Adds the walltime section.",
+              'timings" or "add device pairing to the coordinator", with kind "milestone". Timing a ' +
+              'repeated workflow such as "test suite", "release build" or "weekly dependency ' +
+              'bump" is useful too: reuse one name (kind "work", the default) so medians build ' +
+              "(see the known: line). Adds the walltime section.",
           ),
         kind: z
           .enum(["work", "milestone"])

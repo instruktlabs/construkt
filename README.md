@@ -55,7 +55,7 @@ walltime: construkt - 9 tasks clocked by agents, times are rough
   now: split auth middleware out of the routes [milestone] - started 2026-11-28 11:38 EST (42m ago) - routes moved, tests pending
   elsewhere: sample-app/build (codex, updated 18m ago)
   past: fix SSH probe timeout in remotes [milestone] - 38m, done 2026-11-28 09:14 EST
-  known: weekly dependency bump (12m, 4x)
+  known: test suite (4m, 6x), weekly dependency bump (12m, 4x)
   more: call walltime to browse all 9 tasks
 ```
 
@@ -74,8 +74,9 @@ walltime: construkt - 9 tasks clocked by agents, times are rough
   your ssh config, Tailscale and rclone only when asked, contacts only what you
   approve, and installs nothing on a remote.
 - **Remembers how long tasks take.** Agents clock each development task by
-  what is being built or fixed, from pickup to verified finish, so you can see
-  what each piece of work took here. The times are rough and agent-clocked.
+  what is being built or fixed, from pickup to verified finish, and can time
+  repeated workflows like a test suite or build, so you can see what work took
+  here. The times are rough and agent-clocked.
 - **Small and fast.** One bundled file with no runtime dependencies, answering
   its first request about 0.2 s after `bunx` starts it.
 
@@ -104,7 +105,7 @@ Informed by five days of real multi-harness usage ([docs/harness-matrix.md](docs
   of wall time. Checking in with `orient` anchors local date, time, timezone and
   exact elapsed duration since a task began, without calling shell commands.
 - **Empirical workflow medians.** When agents reuse one name for a workflow they
-  really repeat (`kind: "work"`, e.g. `"weekly dependency bump"`), construkt tracks
+  repeat (`kind: "work"`, e.g. `"test suite"` or `"weekly dependency bump"`), construkt tracks
   medians and spreads across harnesses on the same machine, and keeps specific
   one-off tasks separate (`kind: "milestone"`).
 - **Benchmarking hygiene.** Record the machine, GPU VRAM and live load alongside
@@ -188,9 +189,9 @@ An agent has no sense of how long it has been working, or of how long a task lik
 this took the last time. When it calls `orient` as a development task (a feature,
 fix, refactor, investigation or review) is picked up and again when it is finished
 and verified, naming it each time, construkt keeps the times. The unit is the task
-from pickup to verified finish, named for what is being built or fixed, not the
-individual test, build or lint runs inside it; agents are told not to clock those
-unless you ask:
+from pickup to verified finish, named for what is being built or fixed. Timing a
+repeated workflow such as a test suite or a build works the same way, and tells an
+agent what to expect from this machine:
 
 ```
 orient({task: "fix SSH probe timeout in remotes", kind: "milestone", state: "start", note: "reproducing", sections: ["time"]})
@@ -202,8 +203,8 @@ orient({task: "weekly dependency bump", state: "start", sections: ["walltime"]})
 - **Two kinds (`milestone` vs `work`).** Name a task for what is being built or
   fixed, and use `kind: "milestone"`: it records elapsed wall time and notes for
   that specific task, turn, session or subagent summary. The default `kind: "work"`
-  is for a workflow really repeated under one name (`"weekly dependency bump"`);
-  reuse the exact name so medians accumulate. On `done`, check-in
+  is for a workflow repeated under one name (`"test suite"`, `"release build"`,
+  `"weekly dependency bump"`); reuse the exact name so medians accumulate. On `done`, check-in
   or `drop`, the run inherits its starting kind. A conflicting kind leaves it open and reports the conflict.
 - **The walltime section** shows up to 5 of the caller's fresh (`<= 24h`) open
   tasks (with `and N more open` beyond that), a compact `stale:` count for open

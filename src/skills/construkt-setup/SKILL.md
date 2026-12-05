@@ -94,12 +94,12 @@ should not count):
 - **What to clock:** a development task from pickup to verified finish (a feature,
   fix, refactor, investigation or review). Name what is being built or fixed,
   specifically (`"fix history upgrade dropping timings"`, `"add device pairing to
-  the coordinator"`), not a command or a vague label like `"bug fix"`. Do not
-  clock individual test, build or lint runs unless the user asks for that.
+  the coordinator"`), rather than a vague label like `"bug fix"`.
 - **`kind: "milestone"`:** a specific one-off task, session, turn, or subagent
   summary. Tracked with elapsed wall time and notes, kept apart from medians.
-- **`kind: "work"` (default):** a workflow you really repeat under one name (such
-  as `"weekly dependency bump"`). Reuse exact names — check the `known:` line in
+- **`kind: "work"` (default):** a workflow you repeat under one name (such as
+  `"test suite"`, `"release build"` or `"weekly dependency bump"`), so the
+  agent knows what to expect from this machine. Reuse exact names — check the `known:` line in
   `orient` first — so medians accumulate.
 - Notes are one line up to 240 characters (trimmed on a word boundary if longer).
   Keep personal details, secrets and sensitive text out of task names and notes.
